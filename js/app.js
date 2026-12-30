@@ -1017,7 +1017,7 @@
     const rulings = Store.allRulings();
     const blob = new Blob([JSON.stringify({ app: 'scrabble-scorekeeper', version: 2, exportedAt: new Date().toISOString(), games, rulings }, null, 2)], { type: 'application/json' });
     const a = h('a', { href: URL.createObjectURL(blob), download: 'scrabble-games-' + new Date().toISOString().slice(0, 10) + '.json' });
-    document.add(body, a);
+    document.body.append(a);
     a.click();
     a.remove();
     setTimeout(() => URL.revokeObjectURL(a.href), 1000);
@@ -1044,12 +1044,23 @@
     };
   }
 
+  /** Read a picked file as text (Blob.text() needs Safari 14+, so fall back to FileReader). */
+  function readFileText(file) {
+    if (typeof file.text === 'function') return file.text();
+    return new Promise((resolve, reject) => {
+      const r = new FileReader();
+      r.onload = () => resolve(String(r.result));
+      r.onerror = () => reject(r.error || new Error('could not read the file'));
+      r.readAsText(file);
+    });
+  }
+
   function importFile(e) {
     const file = e.target.files && e.target.files[0];
     e.target.value = '';
     if (!file) return;
     if (file.size > 10 * 1024 * 1024) return toast('File too large', 'error');
-    file.text().then((text) => {
+    readFileText(file).then((text) => {
       const data = JSON.parse(text);
       const list = Array.isArray(data) ? data : data && Array.isArray(data.games) ? data.games : null;
       if (!list) throw new Error('No games found in file');
