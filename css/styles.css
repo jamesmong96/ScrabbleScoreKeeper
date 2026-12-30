@@ -142,6 +142,7 @@ input[type=text], input[type=number], input[type=password], select, textarea {
 }
 textarea { width: 100%; font-family: ui-monospace, Menlo, Consolas, monospace; font-size: 0.85rem; }
 .name-list input { flex: 1; }
+.name-list .btn.icon { align-self: stretch; flex: none; width: 2.75rem; padding: 0; } /* square: as tall as the name field, as wide as a tap target */
 .word-input { flex: 1; text-transform: uppercase; letter-spacing: 0.1em; font-weight: 600; }
 .score-input { width: 8rem; }
 input.upper { text-transform: uppercase; letter-spacing: 0.05em; }
@@ -155,7 +156,7 @@ input:focus, select:focus, textarea:focus, button:focus-visible { outline: 2px s
 .btn.primary:hover:not(:disabled) { background: var(--brand-hover); }
 .btn.danger { color: var(--bad); border-color: var(--bad-border); }
 .btn.big { padding: 0.65rem 1.3rem; font-weight: 600; }
-.btn.icon { padding: 0.3rem 0.55rem; }
+.btn.icon { padding: 0.3rem 0.55rem; justify-content: center; line-height: 1; }
 .btn.tiny { padding: 0.15rem 0.5rem; font-size: 0.75rem; }
 .btn.tiny.ok { color: var(--ok); border-color: var(--ok-border); }
 .btn.tiny.bad { color: var(--bad); border-color: var(--bad-border); }
@@ -182,7 +183,7 @@ input:focus, select:focus, textarea:focus, button:focus-visible { outline: 2px s
 .word-score { font-weight: 600; }
 .turn-total { font-size: 1.15rem; font-weight: 700; }
 .inline-check { min-height: 1.2rem; font-size: 0.9rem; }
-.rack-name { min-width: 7rem; font-weight: 600; }
+.rack-name { width: 7rem; flex: none; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 
 /* ---- 6. Tiles & squares --------------------------------------------------- */
 .palette { display: flex; flex-wrap: wrap; gap: 0.35rem; margin: 0.3rem 0 0.6rem; }
@@ -349,7 +350,7 @@ dialog.modal::backdrop { background: var(--backdrop); }
   .tile .ch { font-size: 1.15rem; }
   .submit-row { flex-direction: column; align-items: stretch; gap: 0.4rem; }
   .submit-row .btn { justify-content: center; }
-  .rack-name { min-width: 5rem; }
+  .rack-name { width: 5.5rem; }
 
   /* game actions: equal-width 2x2 grid */
   .game-actions { display: grid; grid-template-columns: 1fr 1fr; }

@@ -95,7 +95,6 @@
   let activeId = Store.loadActiveId();
   let view = 'game';
   let historyDetailId = null;
-  let endingGame = false;
   let draft = newDraft();
   let newGameNames = (settings.lastPlayers && settings.lastPlayers.length ? settings.lastPlayers : ['', '']).slice(0, 4);
 
@@ -351,7 +350,6 @@
       settings.lastPlayers = players.map((p) => p.name);
       Store.saveSettings(settings);
       draft = newDraft();
-      endingGame = false;
       save();
       render();
     }
@@ -387,11 +385,11 @@
           h('div', { class: 'pname' }, p.name),
           h('div', { class: 'pscore' }, String(totals[i])),
           h('div', { class: 'muted small' }, i === cur ? 'to play' : '\u00a0'))))),
-      endingGame ? endGamePanel(g) : turnPanel(g),
+      turnPanel(g),
       turnLogCard(g),
       h('section', { class: 'card row wrap game-actions' },
         h('button', { class: 'btn', disabled: !g.turns.length, 'aria-label': 'Undo last turn', onclick: () => undoTurn(g) }, '↶ ', lbl('Undo last turn', 'Undo')),
-        !endingGame && h('button', { class: 'btn', onclick: () => { endingGame = true; render(); } }, 'End game…'),
+        h('button', { class: 'btn', onclick: () => openEndGame(g) }, 'End game…'),
         h('button', { class: 'btn', title: 'Keep the game in History and resume it later', onclick: () => { activeId = null; save(); render(); } }, lbl('Pause (keep in history)', 'Pause')),
         h('button', { class: 'btn danger', onclick: () => deleteGame(g.id) }, 'Delete game')),
     );
@@ -585,30 +583,53 @@
    * Ask what to do with words that aren't valid. Resolves to 'add', 'zero' or 'cancel'.
    * @param {{word:string, results:Object|null, c:Object|null, reason:string}[]} problems
    */
+  /**
+   * Shared modal dialog: native <dialog> (centred, page behind is inert). ✕ and Esc cancel; a tap on the
+   * backdrop cancels too unless `backdropCloses` is false (forms with typed input). The header and the buttons
+   * always stay on screen; only the middle scrolls (small phones, browser toolbars).
+   * @param {{id:string, title:string, body:any, actions:(close:Function)=>any, onClose?:Function,
+   *          focus?:(dlg:HTMLElement)=>HTMLElement, backdropCloses?:boolean}} o
+   */
+  function openModal(o) {
+    const prev = document.activeElement;
+    let done = false;
+    const close = (result) => {
+      if (done) return;
+      done = true;
+      if (typeof dlg.close === 'function' && dlg.open) dlg.close();
+      dlg.remove();
+      if (prev && prev.isConnected && prev.focus) prev.focus();
+      if (o.onClose) o.onClose(result);
+    };
+    const dlg = h('dialog', { class: 'modal', 'aria-labelledby': o.id,
+      oncancel: (e) => { e.preventDefault(); close('cancel'); }, // Esc
+      onclick: (e) => { if (e.target === dlg && o.backdropCloses !== false) close('cancel'); } }, // backdrop tap lands on <dialog>
+      h('div', { class: 'modal-head' },
+        h('h2', { id: o.id }, o.title),
+        h('button', { class: 'modal-close', 'aria-label': 'Close', title: 'Close', onclick: () => close('cancel') }, '✕')),
+      h('div', { class: 'modal-body' }, o.body),
+      h('div', { class: 'row wrap end dialog-actions modal-foot' }, o.actions(close)));
+    document.body.append(dlg);
+    try {
+      if (typeof dlg.showModal !== 'function') throw new Error('no showModal');
+      dlg.showModal();
+    } catch (e) {
+      // older browsers (or showModal refusing): a fixed, centred box via CSS instead
+      dlg.setAttribute('open', '');
+      dlg.classList.add('modal-fallback');
+    }
+    try { const f = o.focus && o.focus(dlg); if (f) f.focus({ preventScroll: true }); } catch (e) { /* focus is a nicety */ }
+    return { close, el: dlg };
+  }
+
+  /** Ask what to do with words that aren't valid. Resolves to 'add', 'zero' or 'cancel'. */
   function askInvalidWords(problems) {
     return new Promise((resolve) => {
-      const prev = document.activeElement;
-      let done = false;
-      const close = (choice) => {
-        if (done) return;
-        done = true;
-        if (typeof dlg.close === 'function' && dlg.open) dlg.close();
-        dlg.remove();
-        if (prev && prev.focus) prev.focus();
-        resolve(choice);
-      };
       const allSingle = problems.every((p) => p.word.length < 2);
-      const addBtn = h('button', { class: 'btn primary', disabled: allSingle, onclick: () => close('add') }, 'Add to my word list and submit');
-      const zeroBtn = h('button', { class: 'btn danger', onclick: () => close('zero') }, 'Record as 0-point turn');
-      const dlg = h('dialog', { class: 'modal', 'aria-labelledby': 'invalid-title',
-        // Esc key -> native "cancel" event; a click on the backdrop lands on the <dialog> itself
-        oncancel: (e) => { e.preventDefault(); close('cancel'); },
-        onclick: (e) => { if (e.target === dlg) close('cancel'); } },
-        // header and buttons always stay on screen; only the middle scrolls (small phones, browser toolbars)
-        h('div', { class: 'modal-head' },
-          h('h2', { id: 'invalid-title' }, problems.length === 1 ? 'This word is not valid' : 'These words are not valid'),
-          h('button', { class: 'modal-close', 'aria-label': 'Close', title: 'Close', onclick: () => close('cancel') }, '✕')),
-        h('div', { class: 'modal-body' },
+      openModal({
+        id: 'invalid-title',
+        title: problems.length === 1 ? 'This word is not valid' : 'These words are not valid',
+        body: [
           h('div', { class: 'modal-words' }, problems.map((p) => h('div', { class: 'modal-word' },
             h('div', null, h('strong', { class: 'big-word' }, p.word), ' ', h('span', { class: 'small muted' }, p.reason)),
             p.results ? sourceChips(p.results) : null))),
@@ -616,20 +637,16 @@
             ? h('p', { class: 'small' }, 'Sources disagree on some words. Check an official dictionary: ',
               D.OFFICIAL_LINKS.map((l, i) => [i ? ' · ' : '', extLink(l.url(problems[0].word), l.label)])) : null,
           h('p', { class: 'small muted' }, 'Adding a word to your word list makes it count as valid in future games (manage it in Settings). ' +
-            'Recording a 0-point turn keeps the words in the history, marked as invalid.')),
-        h('div', { class: 'row wrap end dialog-actions modal-foot' },
+            'Recording a 0-point turn keeps the words in the history, marked as invalid.'),
+        ],
+        actions: (close) => [
           h('button', { class: 'btn', onclick: () => close('cancel') }, 'Cancel'),
-          zeroBtn, addBtn));
-      document.body.append(dlg);
-      try {
-        if (typeof dlg.showModal !== 'function') throw new Error('no showModal');
-        dlg.showModal(); // centred, page behind is inert
-      } catch (e) {
-        // older browsers (or showModal refusing): show it as a fixed, centred box via CSS instead
-        dlg.setAttribute('open', '');
-        dlg.classList.add('modal-fallback');
-      }
-      try { (allSingle ? zeroBtn : addBtn).focus({ preventScroll: true }); } catch (e) { /* focus is a nicety */ }
+          h('button', { class: 'btn danger', 'data-role': 'zero', onclick: () => close('zero') }, 'Record as 0-point turn'),
+          h('button', { class: 'btn primary', 'data-role': 'add', disabled: allSingle, onclick: () => close('add') }, 'Add to my word list and submit'),
+        ],
+        focus: (dlg) => dlg.querySelector(allSingle ? '[data-role="zero"]' : '[data-role="add"]'),
+        onClose: resolve,
+      });
     });
   }
 
@@ -722,17 +739,18 @@
     render();
   }
 
-  function endGamePanel(g) {
+  /** End of the game: unplayed tiles per player, live preview of the final scores, then finish. */
+  function openEndGame(g) {
     const racks = g.players.map(() => '');
     const preview = h('div', { class: 'end-preview' });
     function paint() {
       const adj = S.endGameAdjustments(racks);
       const totals = S.playerTotals(g);
       fill(preview, h('table', { class: 'log' },
-        h('thead', null, h('tr', null, h('th', null, 'Player'), h('th', null, 'Current'), h('th', null, 'Adjust'), h('th', null, 'Final'))),
-        h('tbody', null, g.players.map((p, i) => h('tr', null, h('td', null, p.name), h('td', null, String(totals[i])),
-          h('td', { class: adj[i] < 0 ? 'bad-text' : adj[i] > 0 ? 'ok-text' : '' }, (adj[i] > 0 ? '+' : '') + adj[i]),
-          h('td', null, h('strong', null, String(totals[i] + adj[i]))))))));
+        h('thead', null, h('tr', null, h('th', null, 'Player'), h('th', { class: 'num' }, 'Current'), h('th', { class: 'num' }, 'Adjust'), h('th', { class: 'num' }, 'Final'))),
+        h('tbody', null, g.players.map((p, i) => h('tr', null, h('td', null, p.name), h('td', { class: 'num' }, String(totals[i])),
+          h('td', { class: 'num ' + (adj[i] < 0 ? 'bad-text' : adj[i] > 0 ? 'ok-text' : '') }, (adj[i] > 0 ? '+' : '') + adj[i]),
+          h('td', { class: 'num' }, h('strong', null, String(totals[i] + adj[i]))))))));
     }
     function finish(withAdj) {
       // freeze each word's tag as it is now; later word-list or settings changes don't alter a finished game
@@ -742,24 +760,31 @@
       g.status = 'finished';
       g.finishedAt = Date.now();
       activeId = null;
-      endingGame = false;
       save();
       historyDetailId = g.id;
       go('history');
     }
     paint();
-    return h('section', { class: 'card' },
-      h('h2', null, 'End game'),
-      h('p', { class: 'muted' }, 'Enter the tiles left on each rack (use ? for a blank). Leave empty for the player who went out — they receive everyone else\'s remaining tile values.'),
-      g.players.map((p, i) => h('div', { class: 'row' },
-        h('label', { class: 'inline grow' }, h('span', { class: 'rack-name' }, p.name),
-          h('input', { type: 'text', maxlength: 7, autocapitalize: 'characters', placeholder: 'e.g. QE?', 'aria-label': p.name + ' remaining tiles',
-            oninput: (e) => { racks[i] = e.target.value; paint(); } })))),
-      preview,
-      h('div', { class: 'row wrap end' },
-        h('button', { class: 'btn', onclick: () => { endingGame = false; render(); } }, 'Cancel'),
-        h('button', { class: 'btn', onclick: () => finish(false) }, 'Finish without adjustments'),
-        h('button', { class: 'btn primary', onclick: () => finish(true) }, 'Finish game')));
+    openModal({
+      id: 'endgame-title',
+      title: 'End game',
+      backdropCloses: false, // don't lose typed racks to a stray tap
+      body: [
+        h('p', { class: 'muted small' }, 'Enter the tiles left on each rack (use ? for a blank). Leave empty for the player who went out — they receive everyone else\'s remaining tile values.'),
+        g.players.map((p, i) => h('div', { class: 'row' },
+          h('label', { class: 'inline grow' }, h('span', { class: 'rack-name' }, p.name),
+            h('input', { type: 'text', class: 'grow upper', maxlength: 7, autocapitalize: 'characters', autocomplete: 'off', spellcheck: 'false',
+              placeholder: 'e.g. QE?', 'aria-label': p.name + ' remaining tiles',
+              oninput: (e) => { racks[i] = e.target.value; paint(); } })))),
+        preview,
+      ],
+      actions: (close) => [
+        h('button', { class: 'btn', onclick: () => close('cancel') }, 'Cancel'),
+        h('button', { class: 'btn', onclick: () => { close('plain'); finish(false); } }, 'Finish without adjustments'),
+        h('button', { class: 'btn primary', onclick: () => { close('finish'); finish(true); } }, 'Finish game'),
+      ],
+      focus: (dlg) => dlg.querySelector('.modal-body input'),
+    });
   }
 
   function turnLogCard(g) {
