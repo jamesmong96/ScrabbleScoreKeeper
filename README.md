@@ -38,9 +38,14 @@ All data stays in your browser's `localStorage` — there is no server, proxy, o
   - **Pass / exchange** (0 points).
 - Undo the last turn, pause and resume games, and finish a game with end-of-game rack adjustments.
 - **History** of every game: date, duration, players, final scores, winner, every turn and word, each tagged
-  **Valid**, **Invalid**, **My Word List** or **Disputed** (per-list results are shown only for disputed words).
+  **Valid**, **Invalid** or **My Word List**. Disputed words keep a **Disputed** tag next to the final decision.
+  While a game is in progress you can still decide a disputed word from the turn table; marking it **Invalid**
+  makes the whole play score 0 (official rule), adding it to your word list restores the score.
+  When a game finishes, every word's tag is frozen with the game and can no longer be changed.
   Statistics: wins, average and best scores per player, best word, best turn.
 - **Export / import** games and your word list as JSON.
+- **Light and dark themes**: quick toggle in the header, or **Settings → Appearance** (System / Light / Dark).
+  System follows your device and switches live. All colours meet WCAG AA contrast (4.5:1) in both themes.
 
 ## Running it
 
@@ -128,6 +133,8 @@ need ~4.2M characters). Clearing your browser's site data deletes everything —
 Plain HTML/CSS/JavaScript, no dependencies or build step.
 
 - `js/frame-guard.js` — refuses to run inside a frame
+- `js/theme.js` — applies the light/dark theme before the page is drawn
+- `css/styles.css` — all colours are variables in section 1 (one set per theme)
 - `js/scoring.js` — pure scoring logic (letter values, premiums, bingo, end-game adjustments)
 - `js/wordlist.js` — merged, front-coded word-list storage with per-list bitmasks
 - `js/gamecodec.js` — compact saved-game format
@@ -135,7 +142,32 @@ Plain HTML/CSS/JavaScript, no dependencies or build step.
 - `js/dictionary.js` — pinned, verified list downloads and the consensus logic
 - `js/app.js` — UI
 
-Unit tests (Node 18+): `node --test tests/`
+Unit tests (Node 18+): `node --test tests/` — `tests/official-rules.test.js` reproduces the worked examples from
+the official rules below.
+
+## Scoring rules
+
+The scoring follows the official rules (also shown in the app's **Rules** tab):
+
+- **Letter values:** A E I O U L N S T R = 1 · D G = 2 · B C M P = 3 · F H V W Y = 4 · K = 5 · J X = 8 · Q Z = 10 · blank = 0.
+- **Premium letter squares** (double / triple letter) multiply that tile and are counted *before* word premiums.
+- **Premium word squares** (double / triple word) multiply the whole word; two in one word multiply (4× or 9×).
+- Premiums count **only on the turn** a tile is placed on them.
+- **Blanks** score 0, even on a letter premium, but still double or triple a word.
+- Every word formed in a turn is scored; a shared tile counts, with its premium, in each word.
+- **Bingo:** playing all 7 tiles adds 50 points, after doubling or tripling.
+- **Invalid word** after a challenge: tiles are taken back and the turn is lost (a 0-point turn).
+- **End of game:** each player's score is reduced by their unplayed tiles; a player who used all their tiles adds the
+  total of everyone else's unplayed tiles.
+- **Ties:** the higher score *before* the unplayed-tile adjustments wins.
+
+References (checked December 2026):
+
+- Hasbro, *SCRABBLE® Crossword Game — Game Rules* (2003), US & Canada: <https://www.hasbro.com/common/instruct/Scrabble_(2003).pdf>
+- Mattel, *SCRABBLE® How to Play*, instruction sheet 53639 (other countries): <https://service.mattel.com/instruction_sheets/53639-ENG.pdf>
+- Hasbro Consumer Care, letter values and tile distribution (total face value 187): <https://hasbro-new.custhelp.com/app/answers/detail/a_id/55/>
+
+Clubs and tournaments may use their own rules for details such as the end of the game.
 
 ## Disclaimer
 

@@ -30,6 +30,17 @@
   }
 
   const fill = (el, ...kids) => el.replaceChildren(...nodes(kids));
+
+  /** Label with a long form for wide screens and a short form for phones (css: .lbl-long / .lbl-short). */
+  function lbl(long, short) {
+    return [h('span', { class: 'lbl-long' }, long), h('span', { class: 'lbl-short', 'aria-hidden': 'true' }, short)];
+  }
+
+  /** A link to another site: opens in a new tab, never leaks the opener/referrer, and says so to screen readers
+   *  (the ↗ arrow is added by CSS for every target="_blank" link). */
+  function extLink(href, text, attrs) {
+    return h('a', Object.assign({ href, target: '_blank', rel: 'noopener noreferrer' }, attrs || {}), text, h('span', { class: 'sr-only' }, ' (opens in a new tab)'));
+  }
   const add = (el, ...kids) => el.append(...nodes(kids));
 
   function uid() {
@@ -64,7 +75,9 @@
   let settings = Store.loadSettings();
   // Saved games keep only players, scores and the words played (no tiles, checks or per-turn times).
   function slimWord(w) {
-    return { word: S.normalizeWord(w && w.word), score: Number(w && w.score) || 0 };
+    const out = { word: S.normalizeWord(w && w.word), score: Number(w && w.score) || 0 };
+    if (w && window.GameCodec.STATUSES.includes(w.status)) out.status = w.status; // frozen when a game finishes
+    return out;
   }
   /** Words typed next to a manually entered score: uppercase letters only, like every other word. */
   function manualWords(note) {
@@ -163,7 +176,7 @@
     }
     return h('span', { class: 'ruling' },
       h('span', { class: 'small' }, 'Check an official dictionary: '),
-      D.OFFICIAL_LINKS.map((l) => h('a', { href: l.url(word), target: '_blank', rel: 'noopener noreferrer', class: 'small' }, l.label + ' ↗')),
+      D.OFFICIAL_LINKS.map((l) => extLink(l.url(word), l.label, { class: 'small' })),
       h('button', { class: 'btn tiny ok', onclick: () => set(true) }, 'Add to my word list'),
       h('button', { class: 'btn tiny bad', onclick: () => set(false) }, 'Not valid'));
   }
@@ -185,14 +198,87 @@
       c.verdict === 'disputed' && typeof ruling !== 'boolean' ? rulingControls(w.word) : null);
   }
 
-  /** Turn tables: always a Valid / Invalid / My Word List tag; per-source results only for disputed words. */
-  function logValidity(w) {
+  /** A word's tag right now, from the local lists and your word list. */
+  function liveStatus(word) {
+    const results = D.localResults(word);
+    if (!results) return 'unknown';
+    const c = D.consensus(results, settings);
+    const r = Store.getRuling(word);
+    if (c.verdict === 'disputed') return r === true ? 'disputed-mine' : r === false ? 'disputed-invalid' : 'disputed';
+    if (r === true && c.verdict !== 'valid') return 'mine';
+    if (r === false) return 'invalid';
+    return c.verdict === 'valid' || c.verdict === 'invalid' ? c.verdict : 'unknown';
+  }
+
+  const STATUS_TAGS = {
+    valid: [['v-valid', 'Valid']],
+    invalid: [['v-invalid', 'Invalid']],
+    mine: [['v-mine', 'My Word List']],
+    disputed: [['v-disputed', 'Disputed']],
+    'disputed-mine': [['v-disputed', 'Disputed'], ['v-mine', 'My Word List']],
+    'disputed-invalid': [['v-disputed', 'Disputed'], ['v-invalid', 'Invalid']],
+    unknown: [],
+  };
+  function statusTags(status, title) {
+    const tags = (STATUS_TAGS[status] || []).map(([cls, text]) => h('span', { class: 'badge ' + cls, title: title || null }, text));
+    return tags.length ? h('span', { class: 'validity' }, tags) : null;
+  }
+
+  /** Is this word accepted right now? true / false / null (undecided or unknown). */
+  function wordAccepted(word) {
+    const results = D.localResults(word);
+    if (!results) return null;
+    return D.effectiveValidity(D.consensus(results, settings).verdict, Store.getRuling(word));
+  }
+
+  /**
+   * Official rule: if any word of a play is unacceptable, the whole play scores 0.
+   * Re-score every turn of a game in progress that contains the word. Returns the turns that changed.
+   */
+  function rescoreTurns(g, word) {
+    const changed = [];
+    g.turns.forEach((t, i) => {
+      if ((t.type !== 'play' && t.type !== 'void') || !(t.words || []).some((w) => w.word === word)) return;
+      const before = t.total;
+      if (t.words.some((w) => wordAccepted(w.word) === false)) { t.type = 'void'; t.total = 0; }
+      else { t.type = 'play'; t.total = S.scoreTurn(t.words, t.bingo); }
+      if (t.total !== before) changed.push({ n: i + 1, before, after: t.total });
+    });
+    return changed;
+  }
+
+  function applyDecision(g, word, value) {
+    Store.setRuling(word, value);
+    if (g && g.status !== 'finished') {
+      const changed = rescoreTurns(g, word);
+      save();
+      if (changed.length) toast(changed.map((c) => 'Turn ' + c.n + ': ' + c.before + ' → ' + c.after + ' pts').join(' · '));
+    }
+    render(); // scoreboard, totals and the turn table
+  }
+
+  /**
+   * Turn tables (Game and History): tags only, no per-list results.
+   * Finished games show the tags frozen when the game ended, without buttons.
+   * Games in progress: agreed words show Valid / Invalid / My Word List; disputed words always keep
+   * "Disputed" plus the final decision, or buttons to make it (which re-score the turn).
+   */
+  function logValidity(w, g) {
+    if (g && g.status === 'finished') return statusTags(w.status || liveStatus(w.word), 'Recorded when the game finished');
     const results = D.localResults(w.word);
     if (!results) return null;
     const c = D.consensus(results, settings);
     const ruling = Store.getRuling(w.word);
-    if (c.verdict === 'disputed') return validityBadge(w);
-    return verdictTag(c, ruling);
+    if (c.verdict !== 'disputed') return verdictTag(c, ruling);
+    const decide = (v) => applyDecision(g, w.word, v);
+    return h('span', { class: 'validity' },
+      h('span', { class: 'badge v-disputed', title: verdictTitle(c) }, 'Disputed'),
+      ruling === true ? h('span', { class: 'badge v-mine', title: 'In your word list' }, 'My Word List')
+        : ruling === false ? h('span', { class: 'badge v-invalid', title: 'You marked this word invalid' }, 'Invalid') : null,
+      typeof ruling === 'boolean'
+        ? h('button', { class: 'linkish', 'aria-label': 'Undo decision for ' + w.word, onclick: () => decide(undefined) }, 'undo')
+        : [h('button', { class: 'btn tiny ok', 'aria-label': 'Add ' + w.word + ' to my word list', onclick: () => decide(true) }, 'Add to my word list'),
+          h('button', { class: 'btn tiny bad', 'aria-label': 'Mark ' + w.word + ' invalid', onclick: () => decide(false) }, 'Invalid')]);
   }
 
   function verdictTitle(c) {
@@ -208,7 +294,7 @@
   }
 
   // ---------------------------------------------------------------- routing
-  const VIEWS = { game: renderGame, check: renderCheck, history: renderHistory, settings: renderSettings };
+  const VIEWS = { game: renderGame, check: renderCheck, history: renderHistory, rules: renderRules, settings: renderSettings };
 
   function go(v) {
     if (location.hash !== '#' + v) location.hash = v;
@@ -297,16 +383,16 @@
     add(root, 
       h('section', { class: 'card' },
         h('div', { class: 'row between' }, h('h2', null, 'Scoreboard'), h('span', { class: 'muted' }, 'Turn ' + (g.turns.length + 1))),
-        h('div', { class: 'scoreboard' }, g.players.map((p, i) => h('div', { class: 'player' + (i === cur ? ' current' : '') },
+        h('div', { class: 'scoreboard n-' + g.players.length }, g.players.map((p, i) => h('div', { class: 'player' + (i === cur ? ' current' : '') },
           h('div', { class: 'pname' }, p.name),
           h('div', { class: 'pscore' }, String(totals[i])),
           h('div', { class: 'muted small' }, i === cur ? 'to play' : '\u00a0'))))),
       endingGame ? endGamePanel(g) : turnPanel(g),
       turnLogCard(g),
-      h('section', { class: 'card row wrap' },
-        h('button', { class: 'btn', disabled: !g.turns.length, onclick: () => undoTurn(g) }, '↶ Undo last turn'),
+      h('section', { class: 'card row wrap game-actions' },
+        h('button', { class: 'btn', disabled: !g.turns.length, 'aria-label': 'Undo last turn', onclick: () => undoTurn(g) }, '↶ ', lbl('Undo last turn', 'Undo')),
         !endingGame && h('button', { class: 'btn', onclick: () => { endingGame = true; render(); } }, 'End game…'),
-        h('button', { class: 'btn', onclick: () => { activeId = null; save(); render(); } }, 'Pause (keep in history)'),
+        h('button', { class: 'btn', title: 'Keep the game in History and resume it later', onclick: () => { activeId = null; save(); render(); } }, lbl('Pause (keep in history)', 'Pause')),
         h('button', { class: 'btn danger', onclick: () => deleteGame(g.id) }, 'Delete game')),
     );
   }
@@ -333,28 +419,29 @@
   }
 
   const PAINTS = [
-    { key: '', label: 'Normal' },
-    { key: 'DL', label: 'Double letter' },
-    { key: 'TL', label: 'Triple letter' },
-    { key: 'DW', label: 'Double word' },
-    { key: 'TW', label: 'Triple word' },
-    { key: 'BLANK', label: 'Blank tile' },
+    { key: '', label: 'Normal', short: 'Plain' },
+    { key: 'DL', label: 'Double letter', short: 'DL' },
+    { key: 'TL', label: 'Triple letter', short: 'TL' },
+    { key: 'DW', label: 'Double word', short: 'DW' },
+    { key: 'TW', label: 'Triple word', short: 'TW' },
+    { key: 'BLANK', label: 'Blank tile', short: 'Blank' },
   ];
 
   function turnPanel(g) {
     const body = h('div');
-    const modeBtn = (m, label) => h('button', {
-      class: 'seg' + (draft.mode === m ? ' active' : ''), onclick: () => { draft.mode = m; render(); },
-    }, label);
+    const modeBtn = (m, label, short) => h('button', {
+      class: 'seg' + (draft.mode === m ? ' active' : ''), 'aria-label': label, 'aria-pressed': draft.mode === m ? 'true' : 'false',
+      onclick: () => { draft.mode = m; render(); },
+    }, lbl(label, short));
 
     const sec = h('section', { class: 'card' },
-      h('div', { class: 'row between wrap' },
+      h('div', { class: 'row between wrap turn-head' },
         h('h2', null, 'Enter turn'),
         h('label', { class: 'inline' }, 'Player ',
           h('select', { onchange: (e) => { draft.player = +e.target.value; } },
             g.players.map((p, i) => h('option', { value: i, selected: i === draft.player }, p.name))))),
-      h('div', { class: 'segmented', role: 'group', 'aria-label': 'Entry mode' },
-        modeBtn('words', 'Type words'), modeBtn('score', 'Enter score'), modeBtn('pass', 'Pass / Exchange')),
+      h('div', { class: 'segmented modes', role: 'group', 'aria-label': 'Entry mode' },
+        modeBtn('words', 'Type words', 'Words'), modeBtn('score', 'Enter score', 'Score'), modeBtn('pass', 'Pass / Exchange', 'Pass')),
       body);
 
     if (draft.mode === 'words') wordsMode(body, g);
@@ -386,9 +473,9 @@
     function paintPalette() {
       fill(paletteEl, ...PAINTS.map((p) => h('button', {
         class: 'paint' + (p.key && p.key !== 'BLANK' ? ' p-' + p.key : '') + (p.key === 'BLANK' ? ' blank' : '') + (draft.paint === p.key ? ' active' : ''),
-        'aria-pressed': draft.paint === p.key ? 'true' : 'false',
+        'aria-pressed': draft.paint === p.key ? 'true' : 'false', 'aria-label': p.label, title: p.label,
         onclick: () => { draft.paint = p.key; paintPalette(); },
-      }, p.label)));
+      }, lbl(p.label, p.short))));
     }
 
     function paintTiles() {
@@ -412,14 +499,15 @@
 
     function paintWords() {
       fill(wordsEl, ...draft.words.map((w, i) => h('div', { class: 'draft-word' },
-        miniTiles(w), h('span', { class: 'pts' }, w.score + ' pts'), validityBadge(w),
-        h('button', { class: 'btn icon', title: 'Remove word', 'aria-label': 'Remove ' + w.word, onclick: () => { draft.words.splice(i, 1); paintWords(); paintTotal(); } }, '✕'))));
+        h('div', { class: 'dw-main' }, miniTiles(w), h('span', { class: 'pts' }, w.score + ' pts'),
+          h('button', { class: 'btn icon', title: 'Remove word', 'aria-label': 'Remove ' + w.word, onclick: () => { draft.words.splice(i, 1); paintWords(); paintTotal(); } }, '✕')),
+        h('div', { class: 'dw-check' }, validityBadge(w)))));
     }
 
     function paintTotal() {
       const pending = draft.tiles.length ? S.scoreTiles(draft.tiles) : 0;
       const total = S.scoreTurn(draft.words, draft.bingo) + pending;
-      totalEl.textContent = 'Turn total: ' + total + (pending && draft.words.length ? ' (incl. word being typed)' : '');
+      fill(totalEl, 'Turn total: ' + total, pending && draft.words.length ? h('span', { class: 'total-note' }, 'incl. the word being typed') : null);
     }
 
     function addWord() {
@@ -454,7 +542,7 @@
     liveRefreshers.add(() => { if (wordsEl.isConnected) paintWords(); });
 
     add(body, 
-      h('div', { class: 'row' }, input,
+      h('div', { class: 'row entry-row' }, input,
         h('button', { class: 'btn', onclick: checkCurrent }, 'Check'),
         h('button', { class: 'btn primary', onclick: addWord }, '+ Add word')),
       checkEl,
@@ -464,7 +552,7 @@
       wordsEl,
       h('label', { class: 'check' }, h('input', { type: 'checkbox', checked: draft.bingo, onchange: (e) => { draft.bingo = e.target.checked; paintTotal(); } }),
         ' Used all 7 tiles (bingo, +' + S.BINGO_BONUS + ')'),
-      h('div', { class: 'row between' }, totalEl,
+      h('div', { class: 'row between submit-row' }, totalEl,
         h('button', { class: 'btn primary big submit-turn', onclick: () => submitTurn(g) }, 'Submit turn')),
     );
     paintPalette();
@@ -475,14 +563,14 @@
 
   function scoreMode(body, g) {
     add(body, 
-      h('div', { class: 'row wrap' },
+      h('div', { class: 'row wrap entry-row' },
         h('input', { type: 'number', inputmode: 'numeric', class: 'score-input', placeholder: 'Points', value: draft.score, 'aria-label': 'Points',
           oninput: (e) => { draft.score = e.target.value; },
           onkeydown: (e) => { if (e.key === 'Enter') submitTurn(g); } }),
         h('input', { type: 'text', class: 'grow upper', maxlength: 100, placeholder: 'Word(s) played (optional)', value: draft.note, 'aria-label': 'Words played',
           autocapitalize: 'characters', autocomplete: 'off', spellcheck: 'false',
           oninput: (e) => { draft.note = e.target.value; } })),
-      h('div', { class: 'row end' }, h('button', { class: 'btn primary big submit-turn', onclick: () => submitTurn(g) }, 'Submit turn')));
+      h('div', { class: 'row end submit-row' }, h('button', { class: 'btn primary big submit-turn', onclick: () => submitTurn(g) }, 'Submit turn')));
   }
 
   function passMode(body, g) {
@@ -490,7 +578,7 @@
       h('input', { type: 'radio', name: 'passType', value: val, checked: draft.passType === val, onchange: () => { draft.passType = val; } }), ' ' + label);
     add(body, 
       h('div', { class: 'row' }, radio('pass', 'Pass'), radio('exchange', 'Exchange tiles')),
-      h('div', { class: 'row end' }, h('button', { class: 'btn primary big', onclick: () => submitTurn(g) }, 'Submit (0 pts)')));
+      h('div', { class: 'row end submit-row' }, h('button', { class: 'btn primary big', onclick: () => submitTurn(g) }, 'Submit (0 pts)')));
   }
 
   /**
@@ -516,25 +604,32 @@
         // Esc key -> native "cancel" event; a click on the backdrop lands on the <dialog> itself
         oncancel: (e) => { e.preventDefault(); close('cancel'); },
         onclick: (e) => { if (e.target === dlg) close('cancel'); } },
+        // header and buttons always stay on screen; only the middle scrolls (small phones, browser toolbars)
+        h('div', { class: 'modal-head' },
+          h('h2', { id: 'invalid-title' }, problems.length === 1 ? 'This word is not valid' : 'These words are not valid'),
+          h('button', { class: 'modal-close', 'aria-label': 'Close', title: 'Close', onclick: () => close('cancel') }, '✕')),
         h('div', { class: 'modal-body' },
-          h('div', { class: 'modal-head' },
-            h('h2', { id: 'invalid-title' }, problems.length === 1 ? 'This word is not valid' : 'These words are not valid'),
-            h('button', { class: 'modal-close', 'aria-label': 'Close', title: 'Close', onclick: () => close('cancel') }, '✕')),
           h('div', { class: 'modal-words' }, problems.map((p) => h('div', { class: 'modal-word' },
             h('div', null, h('strong', { class: 'big-word' }, p.word), ' ', h('span', { class: 'small muted' }, p.reason)),
             p.results ? sourceChips(p.results) : null))),
           problems.some((p) => p.c && p.c.verdict === 'disputed')
             ? h('p', { class: 'small' }, 'Sources disagree on some words. Check an official dictionary: ',
-              D.OFFICIAL_LINKS.map((l) => h('a', { href: l.url(problems[0].word), target: '_blank', rel: 'noopener noreferrer' }, l.label + ' ↗ '))) : null,
+              D.OFFICIAL_LINKS.map((l, i) => [i ? ' · ' : '', extLink(l.url(problems[0].word), l.label)])) : null,
           h('p', { class: 'small muted' }, 'Adding a word to your word list makes it count as valid in future games (manage it in Settings). ' +
-            'Recording a 0-point turn keeps the words in the history, marked as invalid.'),
-          h('div', { class: 'row wrap end' },
-            h('button', { class: 'btn', onclick: () => close('cancel') }, 'Cancel'),
-            zeroBtn, addBtn)));
+            'Recording a 0-point turn keeps the words in the history, marked as invalid.')),
+        h('div', { class: 'row wrap end dialog-actions modal-foot' },
+          h('button', { class: 'btn', onclick: () => close('cancel') }, 'Cancel'),
+          zeroBtn, addBtn));
       document.body.append(dlg);
-      if (typeof dlg.showModal === 'function') dlg.showModal(); // centred, page behind is inert
-      else dlg.setAttribute('open', ''); // very old browsers: styled as a fixed, centred box by CSS
-      (allSingle ? zeroBtn : addBtn).focus();
+      try {
+        if (typeof dlg.showModal !== 'function') throw new Error('no showModal');
+        dlg.showModal(); // centred, page behind is inert
+      } catch (e) {
+        // older browsers (or showModal refusing): show it as a fixed, centred box via CSS instead
+        dlg.setAttribute('open', '');
+        dlg.classList.add('modal-fallback');
+      }
+      try { (allSingle ? zeroBtn : addBtn).focus({ preventScroll: true }); } catch (e) { /* focus is a nicety */ }
     });
   }
 
@@ -581,13 +676,27 @@
       submitting = true;
       document.querySelectorAll('.submit-turn').forEach((b) => { b.disabled = true; b.textContent = 'Checking words…'; });
       let found;
-      try { found = await findInvalidWords(draft.words); } finally { submitting = false; }
-      if (activeGame() !== g) return; // game changed while checking
-      if (found.problems.length) {
-        const choice = await askInvalidWords(found.problems);
-        if (choice === 'cancel') { render(); return; }
-        if (choice === 'add') found.problems.forEach((p) => { if (p.word.length >= 2) Store.setRuling(p.word, true); });
-        if (choice === 'zero') turn = { type: 'void', words: draft.words.map(slimWord), total: 0 };
+      // Every way out of this block must restore the UI: never leave "Checking words…" stuck on screen.
+      try {
+        found = await findInvalidWords(draft.words);
+        if (activeGame() !== g) { render(); return; } // game changed while checking
+        if (found.problems.length) {
+          const choice = await askInvalidWords(found.problems);
+          if (choice === 'cancel') { render(); return; }
+          if (choice === 'add') found.problems.forEach((p) => { if (p.word.length >= 2) Store.setRuling(p.word, true); });
+          if (choice === 'zero') {
+            found.problems.forEach((p) => { if (p.c && p.c.verdict === 'disputed') Store.setRuling(p.word, false); });
+            turn = { type: 'void', words: draft.words.map(slimWord), total: 0 };
+            if (draft.bingo) turn.bingo = true;
+          }
+        }
+      } catch (e) {
+        console.error('Submitting the turn failed', e);
+        render();
+        toast('Could not submit the turn: ' + (e && e.message ? e.message : e), 'error');
+        return;
+      } finally {
+        submitting = false;
       }
       if (!turn) {
         turn = { type: 'play', words: draft.words.map(slimWord), total: S.scoreTurn(draft.words, draft.bingo) };
@@ -626,6 +735,8 @@
           h('td', null, h('strong', null, String(totals[i] + adj[i]))))))));
     }
     function finish(withAdj) {
+      // freeze each word's tag as it is now; later word-list or settings changes don't alter a finished game
+      g.turns.forEach((t) => { if (t.type === 'play' || t.type === 'void') (t.words || []).forEach((w) => { w.status = liveStatus(w.word); }); });
       const adj = S.endGameAdjustments(racks);
       g.endAdjust = withAdj ? racks.map((r, i) => ({ rack: S.normalizeRack(r), adj: adj[i] })) : null;
       g.status = 'finished';
@@ -667,33 +778,35 @@
       running[t.player] += Number(t.total) || 0;
       let play;
       if (t.type === 'play') {
-        play = h('div', { class: 'play-words' }, t.words.map((w) => h('span', { class: 'played' }, miniTiles(w), h('span', { class: 'muted small' }, ' ' + w.score), logValidity(w))),
+        play = h('div', { class: 'play-words' }, t.words.map((w) => h('span', { class: 'played' }, miniTiles(w), h('span', { class: 'muted small' }, ' ' + w.score), logValidity(w, g))),
           t.bingo ? h('span', { class: 'badge bingo' }, 'BINGO +' + S.BINGO_BONUS) : null);
       } else if (t.type === 'void') {
         play = h('div', { class: 'play-words' }, t.words.map((w) => h('span', { class: 'played' }, h('span', { class: 'void-word' }, w.word),
-          h('span', { class: 'badge v-invalid', title: 'Recorded as invalid: 0 points' }, 'Invalid'))),
-          h('span', { class: 'muted small' }, '0 pts'));
+          h('span', { class: 'muted small' }, ' ' + w.score), logValidity(w, g))),
+          h('span', { class: 'muted small', title: 'A word in this play is invalid, so the whole play scores 0' }, 'play invalid · 0 pts'));
       } else if (t.type === 'score') {
         const words = manualWords(t.note);
+        const manualTag = h('span', { class: 'badge v-manual', title: 'Score entered manually' }, 'Manual');
         play = h('div', { class: 'play-words' },
-          words.length
-            ? h('span', { class: 'played' }, words.map((w) => h('span', { class: 'plain-word' }, w)), h('span', { class: 'muted small' }, ' ' + t.total))
-            : h('span', { class: 'muted' }, '(score entered - ' + t.total + ')'),
-          h('span', { class: 'badge v-manual', title: 'Score entered manually' }, 'Manual'));
+          h('span', { class: 'played' },
+            words.length
+              ? [words.map((w) => h('span', { class: 'plain-word' }, w)), h('span', { class: 'muted small' }, ' ' + t.total)]
+              : h('span', { class: 'muted' }, '(score entered - ' + t.total + ')'),
+            manualTag));
       } else {
         play = h('span', { class: 'muted' }, t.type === 'exchange' ? 'Exchanged tiles' : 'Passed');
       }
-      return h('tr', null, h('td', { class: 'muted' }, String(idx + 1)), h('td', null, g.players[t.player] ? g.players[t.player].name : '?'),
-        h('td', null, play), h('td', { class: 'num' }, String(t.total)), h('td', { class: 'num muted' }, String(running[t.player])));
+      return h('tr', null, h('td', { class: 'muted c-num' }, String(idx + 1)), h('td', { class: 'c-player' }, g.players[t.player] ? g.players[t.player].name : '?'),
+        h('td', { class: 'c-play' }, play), h('td', { class: 'num c-pts' }, String(t.total)), h('td', { class: 'num muted c-total', title: 'Running total' }, String(running[t.player])));
     });
     if (Array.isArray(g.endAdjust)) {
       g.endAdjust.forEach((e, i) => {
-        rows.push(h('tr', { class: 'adj-row' }, h('td', null, ''), h('td', null, g.players[i].name),
-          h('td', { class: 'muted' }, e.rack ? 'Tiles left: ' + e.rack : 'Went out'),
-          h('td', { class: 'num' }, (e.adj > 0 ? '+' : '') + e.adj), h('td', { class: 'num muted' }, String(running[i] + e.adj))));
+        rows.push(h('tr', { class: 'adj-row' }, h('td', { class: 'c-num' }, ''), h('td', { class: 'c-player' }, g.players[i].name),
+          h('td', { class: 'muted c-play' }, e.rack ? 'Tiles left: ' + e.rack : 'Went out'),
+          h('td', { class: 'num c-pts' }, (e.adj > 0 ? '+' : '') + e.adj), h('td', { class: 'num muted c-total', title: 'Final score' }, String(running[i] + e.adj))));
       });
     }
-    return h('div', { class: 'table-wrap' }, h('table', { class: 'log' },
+    return h('div', { class: 'table-wrap' }, h('table', { class: 'log turns' },
       h('thead', null, h('tr', null, h('th', null, '#'), h('th', null, 'Player'), h('th', null, 'Play'), h('th', { class: 'num' }, 'Pts'), h('th', { class: 'num' }, 'Total'))),
       h('tbody', null, rows.reverse())));
   }
@@ -735,7 +848,7 @@
             const x = r.results[s.id] || { status: 'unavailable' };
             const isCounted = c.counted.includes(s.id);
             return h('tr', { class: isCounted ? '' : 'uncounted' },
-              h('td', null, h('a', { href: s.home, target: '_blank', rel: 'noopener noreferrer' }, s.name)),
+              h('td', null, extLink(s.home, s.name)),
               h('td', null, h('span', { class: 'src-chip s-' + x.status }, STATUS_ICON[x.status] + ' ' + STATUS_TEXT[x.status])),
               h('td', { class: 'small muted' }, [x.detail || s.note, isCounted ? null : 'not counted'].filter(Boolean).join(' · ')));
           }))),
@@ -869,8 +982,10 @@
           h('div', { class: 'pname' }, win.includes(i) ? '🏆 ' : '', p.name),
           h('div', { class: 'pscore' }, String(totals[i])),
           h('div', { class: 'muted small' }, perPlayer[i].turns + ' turns · avg ' + perPlayer[i].avg + (perPlayer[i].bingos ? ' · ' + perPlayer[i].bingos + ' bingo' + (perPlayer[i].bingos > 1 ? 's' : '') : '')),
-          perPlayer[i].best && h('div', { class: 'small' }, 'Best word: ' + perPlayer[i].best.word + ' (' + perPlayer[i].best.score + ')'))))),
-      h('section', { class: 'card' }, h('h2', null, 'Turns'), g.turns.length ? turnTable(g) : h('p', { class: 'muted' }, 'No turns.')));
+          perPlayer[i].best && h('div', { class: 'small' }, 'Best word: ' + perPlayer[i].best.word + ' (' + perPlayer[i].best.score + ')')))),
+        g.status === 'finished' && S.wonOnTieBreak(g) && h('p', { class: 'small muted' },
+          'Final scores were tied; the win goes to the higher score before unplayed tiles were added or deducted (official rule).')),
+      turnLogCard(g)); // same self-refreshing card as the Game tab, so decisions update the table immediately
   }
 
   function exportAll() {
@@ -889,7 +1004,7 @@
     const players = raw.players.slice(0, 4).map((p, i) => ({ name: String((p && p.name) || 'Player ' + (i + 1)).slice(0, 30) }));
     if (!players.length) return null;
     const num = (v) => (Number.isFinite(Number(v)) ? Number(v) : 0);
-    const word = (w) => ({ word: S.normalizeWord(w && w.word), score: num(w && w.score) });
+    const word = (w) => slimWord({ word: w && w.word, score: num(w && w.score), status: w && w.status });
     const turns = raw.turns.slice(0, 1000).map((t) => slimTurn({
       type: ['play', 'void', 'score', 'pass', 'exchange'].includes(t && t.type) ? t.type : 'score',
       player: Math.min(Math.max(0, Math.floor(num(t && t.player))), players.length - 1),
@@ -963,6 +1078,43 @@
     return card;
   }
 
+  // ---------------------------------------------------------------- theme
+  const Theme = window.Theme || { pref: () => 'system', apply: () => 'light', current: () => 'light' };
+  const THEME_LABELS = { system: 'System', light: 'Light', dark: 'Dark' };
+
+  function setTheme(mode) {
+    settings.theme = mode;
+    Store.saveSettings(settings);
+    Theme.apply(mode);
+    paintThemeToggle();
+    if (view === 'settings') render();
+  }
+
+  /** Header button: one click switches to the other theme (an explicit choice, not "System"). */
+  function paintThemeToggle() {
+    const btn = document.getElementById('theme-toggle');
+    if (!btn) return;
+    const next = Theme.current() === 'dark' ? 'light' : 'dark';
+    fill(btn, h('span', { 'aria-hidden': 'true' }, next === 'dark' ? '☾' : '☀'), h('span', { class: 'lbl-long' }, next === 'dark' ? ' Dark' : ' Light'));
+    btn.setAttribute('aria-label', 'Switch to ' + next + ' theme');
+    btn.title = 'Switch to ' + next + ' theme (more options in Settings)';
+    btn.onclick = () => setTheme(next);
+  }
+
+  function appearanceCard() {
+    const pref = Theme.pref();
+    return h('section', { class: 'card' },
+      h('h2', null, 'Appearance'),
+      h('div', { class: 'segmented', role: 'radiogroup', 'aria-label': 'Theme' },
+        Object.keys(THEME_LABELS).map((m) => h('button', {
+          class: 'seg' + (pref === m ? ' active' : ''), role: 'radio', 'aria-checked': pref === m ? 'true' : 'false',
+          onclick: () => setTheme(m),
+        }, THEME_LABELS[m]))),
+      h('p', { class: 'muted small' }, pref === 'system'
+        ? 'Following your device setting (currently ' + Theme.current() + ').'
+        : 'Always ' + pref + '. Choose System to follow your device.'));
+  }
+
   // ---------------------------------------------------------------- settings view
   function renderSettings(root) {
     const listsEl = h('div');
@@ -992,7 +1144,7 @@
                 settings.verdictSources = set.size === D.ALL_IDS.length ? null : D.ALL_IDS.filter((id) => set.has(id));
                 Store.saveSettings(settings);
               } })),
-            h('td', null, h('a', { href: s.home, target: '_blank', rel: 'noopener noreferrer' }, s.name)),
+            h('td', null, extLink(s.home, s.name)),
             h('td', { class: 'num small' }, s.kind === 'list' ? (meta.counts && meta.counts[s.id] ? meta.counts[s.id].toLocaleString()
               : meta.failed && meta.failed[s.id] ? '⚠ failed' : '—') : 'online'),
             h('td', { class: 'small muted' }, meta.failed && meta.failed[s.id] ? '⚠ ' + meta.failed[s.id] : s.note)))))),
@@ -1018,14 +1170,14 @@
         h('h2', null, 'Word sources'),
         h('p', { class: 'muted small' }, 'Every word is checked against all sources, and you always see what each one says. When the counted sources disagree, the word is flagged as disputed so you can check an official dictionary.'),
         h('p', { class: 'muted small' }, 'Word lists are the latest editions from ',
-          h('a', { href: D.REPO, target: '_blank', rel: 'noopener noreferrer' }, 'kamilmielnik/scrabble-dictionaries'),
+          extLink(D.REPO, 'kamilmielnik/scrabble-dictionaries'),
           ' (pinned to commit ' + D.COMMIT.slice(0, 7) + '; every file is size-checked and verified with SHA-256 before use), downloaded once and stored together in this browser (works offline). ' +
           'Untick a source to keep showing its answer without counting it toward Valid / Invalid / Disputed.'),
         listsEl,
         /* WORDNIK
         h('h3', null, 'Wordnik'),
         h('p', { class: 'muted small' }, 'Needs a free personal API key from ',
-          h('a', { href: 'https://developer.wordnik.com/', target: '_blank', rel: 'noopener noreferrer' }, 'developer.wordnik.com'),
+          extLink('https://developer.wordnik.com/', 'developer.wordnik.com'),
           '. The key is stored only in this browser and sent only to api.wordnik.com. Without a key, Wordnik shows as "not set up".'),
         h('div', { class: 'row' }, keyInput,
           h('button', { class: 'btn primary', onclick: () => {
@@ -1044,6 +1196,7 @@
         */
         h('label', { class: 'check' }, h('input', { type: 'checkbox', checked: settings.autoCheck, onchange: (e) => { settings.autoCheck = e.target.checked; Store.saveSettings(settings); } }),
           ' Check words as soon as they are added (words are always checked before a turn is submitted)')),
+      appearanceCard(),
       myWordsCard(),
       h('section', { class: 'card' },
         h('h2', null, 'Data'),
@@ -1061,8 +1214,58 @@
         h('p', { class: 'small muted' }, 'Unofficial score keeper. SCRABBLE® is a trademark of Hasbro, Inc. in the US and Canada and of Mattel elsewhere; this app is not affiliated with them or with any of the word sources. Word sources can be incomplete or use different dictionaries — for tournament play, use the official dictionary.')));
   }
 
+  // ---------------------------------------------------------------- rules view
+  // Scoring rules as implemented, with the official sources they were checked against.
+  const RULE_REFERENCES = [
+    { label: 'Hasbro, SCRABBLE® Crossword Game — Game Rules (2003), US & Canada', url: 'https://www.hasbro.com/common/instruct/Scrabble_(2003).pdf' },
+    { label: 'Mattel, SCRABBLE® How to Play — instruction sheet 53639 (other countries)', url: 'https://service.mattel.com/instruction_sheets/53639-ENG.pdf' },
+    { label: 'Hasbro Consumer Care — letter values and tile distribution (total face value 187)', url: 'https://hasbro-new.custhelp.com/app/answers/detail/a_id/55/' },
+  ];
+
+  function renderRules(root) {
+    const rule = (title, text) => h('li', null, h('strong', null, title + ': '), text);
+    add(root,
+      h('section', { class: 'card' },
+        h('h2', null, 'Scoring'),
+        h('ul', { class: 'rules' },
+          rule('Letter values', 'A E I O U L N S T R = 1 · D G = 2 · B C M P = 3 · F H V W Y = 4 · K = 5 · J X = 8 · Q Z = 10 · blank = 0.'),
+          rule('Premium letter squares', 'double letter (light blue) doubles that tile; triple letter (dark blue) triples it. They are counted before any word premium.'),
+          rule('Premium word squares', 'double word (pink / light red) doubles the whole word; triple word (red / dark red) triples it. Two word squares in one word multiply: 4× (double + double), 9× (triple + triple).'),
+          rule('Only new tiles', 'premium squares count only on the turn a tile is placed on them; later they are worth face value. Mark only the squares under the tiles you placed this turn.'),
+          rule('Blanks', 'score 0, even on a letter premium, but a word with a blank on a word premium is still doubled or tripled.'),
+          rule('Several words in one turn', 'every word formed or modified is scored; a shared tile counts, with its premium, in each word. Enter each word separately.'),
+          rule('Bingo', 'playing all 7 tiles in one turn adds 50 points after doubling or tripling.'),
+          rule('Invalid words', 'if a challenged word is not acceptable, the player takes the tiles back and loses the turn (recorded here as a 0-point turn).')),
+        h('h3', null, 'Letter and word premiums in the same word'),
+        h('ol', { class: 'rules' },
+          h('li', null, h('strong', null, 'Each tile: '), 'multiply its value by its letter premium (×2 double letter, ×3 triple letter, otherwise ×1). A blank is always 0.'),
+          h('li', null, h('strong', null, 'Add '), 'the tile scores together.'),
+          h('li', null, h('strong', null, 'Multiply the total '), 'by each word premium in the word (×2 double word, ×3 triple word). Several word premiums multiply together: ×4 for two doubles, ×9 for two triples, ×6 for a double and a triple.'),
+          h('li', null, h('strong', null, 'Bingo: '), 'if all 7 tiles were used, add 50 after step 3. The bonus is never doubled or tripled.')),
+        h('p', { class: 'small muted' }, 'Premiums count only for tiles placed this turn; tiles already on the board count at face value.'),
+        h('p', null, h('strong', null, 'Example: '), 'QUIZ with Q on a triple letter and Z on a double word: Q 10×3 = 30, U 1, I 1, Z 10 (its square is a word premium, so the tile counts once). Sum 42, ×2 = ', h('strong', null, '84'), '.'),
+        h('p', null, h('strong', null, 'Official example (Mattel): '), 'CONQUEST across two triple-word squares with Q on a double letter: C 3 + O 1 + N 1 + Q 10×2 = 20 + U 1 + E 1 + S 1 + T 1 = 29, ×3 ×3 = ', h('strong', null, '261'), '.')),
+      h('section', { class: 'card' },
+        h('h2', null, 'End of the game'),
+        h('ul', { class: 'rules' },
+          rule('Unplayed tiles', "each player's score is reduced by the value of their unplayed tiles; a player who used all their tiles adds the total of everyone else's unplayed tiles."),
+          rule('Ties', 'the player with the higher score before unplayed tiles were added or deducted wins.'))),
+      h('section', { class: 'card' },
+        h('h2', null, 'Sources'),
+        h('p', { class: 'small muted' }, 'These rules were checked against the official rules (December 2026):'),
+        h('ul', { class: 'rules small' }, RULE_REFERENCES.map((r) => h('li', null, extLink(r.url, r.label)))),
+        h('p', { class: 'small muted' }, 'Clubs and tournaments may use their own rules for details such as the end of the game; agree on house rules before you play.')));
+  }
+
   // ---------------------------------------------------------------- boot
   if (document.documentElement.classList.contains('framed')) return; // see frame-guard.js: never run inside a frame
+  paintThemeToggle();
+  if (window.matchMedia) {
+    // theme.js re-applies "System" when the device switches; keep the toggle label and Settings in step
+    const mq = window.matchMedia('(prefers-color-scheme: dark)');
+    const onChange = () => { paintThemeToggle(); if (view === 'settings') render(); };
+    if (mq.addEventListener) mq.addEventListener('change', onChange); else if (mq.addListener) mq.addListener(onChange);
+  }
   document.querySelectorAll('.tabs button').forEach((b) => b.addEventListener('click', () => go(b.dataset.view)));
   const initial = location.hash.slice(1);
   view = VIEWS[initial] ? initial : 'game';

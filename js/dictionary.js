@@ -146,15 +146,20 @@
       }));
       const lists = results.map((r) => (r.status === 'fulfilled' ? r.value : null));
       if (lists.every((l) => !l)) throw new Error('could not download any word list (' + results[0].reason.message + ')');
+      // Give the page a chance to respond between the heavier steps (keeps phones from freezing).
+      const breathe = () => new Promise((r) => setTimeout(r, 0));
+      await breathe();
       const merged = root.WordList.merge(lists);
+      await breathe();
       const meta = { ids: LIST_IDS, commit: COMMIT, counts: {}, failed: {}, unique: merged.words.length, downloadedAt: Date.now() };
       results.forEach((r, k) => {
         if (r.status === 'fulfilled') meta.counts[LIST_IDS[k]] = r.value.length;
         else meta.failed[LIST_IDS[k]] = r.reason.message;
       });
-      const packed = root.WordList.pack(merged);
-      index = root.WordList.unpack(packed);
+      index = root.WordList.indexFrom(merged);
       listMeta = meta;
+      await breathe();
+      const packed = root.WordList.pack(merged);
       const size = packed.words.length + packed.masks.length;
       if (size > MAX_STORED_CHARS) {
         meta.memoryOnly = 'lists are larger than the ' + MAX_STORED_CHARS.toLocaleString() + '-character storage budget';

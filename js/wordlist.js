@@ -12,15 +12,23 @@
 
   const MASK_BASE = 0x100; // supports up to 15 lists without touching surrogate code points
 
-  /** Parse a downloaded list: uppercase, A–Z only, 2..maxLen letters, unique, sorted. */
+  /**
+   * Parse a downloaded list: uppercase, A–Z only, 2..maxLen letters, unique, sorted.
+   * The published lists are already sorted, so the common case is one linear pass with no sort.
+   */
   function parseList(text, maxLen) {
     const max = maxLen || 15;
-    const set = new Set();
+    const out = [];
+    let sorted = true;
     for (const line of String(text).split(/\r?\n/)) {
       const w = line.trim().toUpperCase();
-      if (w.length >= 2 && w.length <= max && /^[A-Z]+$/.test(w)) set.add(w);
+      if (w.length < 2 || w.length > max || !/^[A-Z]+$/.test(w)) continue;
+      const last = out.length ? out[out.length - 1] : null;
+      if (last === w) continue; // adjacent duplicate
+      if (last !== null && w < last) sorted = false;
+      out.push(w);
     }
-    return Array.from(set).sort();
+    return sorted ? out : Array.from(new Set(out)).sort();
   }
 
   function encode(sortedWords) {
@@ -57,14 +65,32 @@
    * @param {string[][]} lists sorted word arrays; bit k corresponds to lists[k]
    */
   function merge(lists) {
-    const map = new Map();
+    // Lists are sorted (parseList guarantees it), so merge them pairwise in linear time —
+    // much cheaper than a Map of every word plus a re-sort of the union (seconds on a phone).
+    let words = [];
+    let masks = [];
     lists.forEach((list, k) => {
       if (!list) return;
       const bit = 1 << k;
-      for (const w of list) map.set(w, (map.get(w) || 0) | bit);
+      const w2 = [];
+      const m2 = [];
+      let i = 0;
+      let j = 0;
+      while (i < words.length || j < list.length) {
+        if (j >= list.length || (i < words.length && words[i] < list[j])) { w2.push(words[i]); m2.push(masks[i]); i++; }
+        else if (i >= words.length || list[j] < words[i]) { w2.push(list[j]); m2.push(bit); j++; }
+        else { w2.push(words[i]); m2.push(masks[i] | bit); i++; j++; }
+      }
+      words = w2;
+      masks = m2;
     });
-    const words = Array.from(map.keys()).sort();
-    return { words, masks: words.map((w) => map.get(w)) };
+    return { words, masks };
+  }
+
+  /** Lookup built straight from merge() output (no encode/decode round trip). */
+  function indexFrom(merged) {
+    const masks = merged.masks;
+    return makeIndex(merged.words, (i) => masks[i]);
   }
 
   function pack(merged) {
@@ -99,7 +125,7 @@
     };
   }
 
-  const api = { parseList, encode, decode, merge, pack, unpack };
+  const api = { parseList, encode, decode, merge, pack, unpack, indexFrom };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   else root.WordList = api;
 })(typeof window !== 'undefined' ? window : globalThis);

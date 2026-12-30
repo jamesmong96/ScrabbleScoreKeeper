@@ -5,7 +5,11 @@
  *          p: [player names], t: "turn;turn;…", n?: { turnIndex: note }, e?: [[rack, adjustment], …] }
  * Turn:  player digit, then
  *          WORDscore,WORDscore[*]   a play (* = 50-point bingo); the turn total is recalculated
- *          !WORDscore,WORDscore     words played but recorded as not valid: 0 points
+ *          !WORDscore,WORDscore[*]  words played but recorded as not valid: 0 points (bingo kept so the
+ *                                   turn can be restored if a disputed word is accepted later)
+ *        A finished game also freezes each word's final tag as a suffix after its score:
+ *          v valid · x invalid · m my word list · d disputed (undecided) · dm disputed → my word list ·
+ *          dx disputed → invalid · u could not be checked.   e.g. "0AARTI5dm,QI11v"
  *          #points                  a score typed in directly (may be negative)
  *          -                        pass
  *          x                        exchange
@@ -15,13 +19,15 @@
   'use strict';
 
   const BINGO_BONUS = 50;
+  const STATUS_CODE = { valid: 'v', invalid: 'x', mine: 'm', disputed: 'd', 'disputed-mine': 'dm', 'disputed-invalid': 'dx', unknown: 'u' };
+  const CODE_STATUS = Object.fromEntries(Object.entries(STATUS_CODE).map(([k, v]) => [v, k]));
 
   function encodeTurn(t) {
     const p = String(t.player | 0);
-    const words = (t.words || []).map((w) => w.word + (Math.max(0, w.score | 0))).join(',');
+    const words = (t.words || []).map((w) => w.word + (Math.max(0, w.score | 0)) + (STATUS_CODE[w.status] || '')).join(',');
     switch (t.type) {
       case 'play': return p + words + (t.bingo ? '*' : '');
-      case 'void': return p + '!' + words;
+      case 'void': return p + '!' + words + (t.bingo ? '*' : '');
       case 'score': return p + '#' + (t.total | 0);
       case 'exchange': return p + 'x';
       default: return p + '-';
@@ -35,10 +41,18 @@
     if (rest === 'x') return { type: 'exchange', player, total: 0 };
     if (rest[0] === '#') return { type: 'score', player, total: parseInt(rest.slice(1), 10) || 0 };
     const parseWords = (body) => (body ? body.split(',').map((x) => {
-      const m = /^([A-Z]+)(\d+)$/.exec(x);
-      return m ? { word: m[1], score: Number(m[2]) } : null;
+      const m = /^([A-Z]+)(\d+)([a-z]*)$/.exec(x);
+      if (!m) return null;
+      const w = { word: m[1], score: Number(m[2]) };
+      if (CODE_STATUS[m[3]]) w.status = CODE_STATUS[m[3]];
+      return w;
     }).filter(Boolean) : []);
-    if (rest[0] === '!') return { type: 'void', player, total: 0, words: parseWords(rest.slice(1)) };
+    if (rest[0] === '!') {
+      const vb = rest.endsWith('*');
+      const vt = { type: 'void', player, total: 0, words: parseWords(rest.slice(1, vb ? -1 : undefined)) };
+      if (vb) vt.bingo = true;
+      return vt;
+    }
     const bingo = rest.endsWith('*');
     const words = parseWords(bingo ? rest.slice(0, -1) : rest);
     const turn = { type: 'play', player, total: words.reduce((a, w) => a + w.score, 0) + (bingo ? BINGO_BONUS : 0), words };
@@ -77,7 +91,7 @@
     return !!o && typeof o === 'object' && typeof o.t === 'string' && Array.isArray(o.p);
   }
 
-  const api = { encodeTurn, decodeTurn, encodeGame, decodeGame, isCompact };
+  const api = { encodeTurn, decodeTurn, encodeGame, decodeGame, isCompact, STATUSES: Object.keys(STATUS_CODE) };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   else root.GameCodec = api;
 })(typeof window !== 'undefined' ? window : globalThis);

@@ -16,6 +16,7 @@
 
   const DEFAULT_SETTINGS = {
     autoCheck: true,
+    theme: 'system', // 'system' | 'light' | 'dark' (applied by js/theme.js)
     // WORDNIK: wordnikKey: '',
     verdictSources: null, // null = all sources count toward the verdict
     lastPlayers: ['', ''],

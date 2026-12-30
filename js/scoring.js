@@ -100,13 +100,28 @@
     const totals = playerTotals(game);
     if (!totals.length) return [];
     const max = Math.max(...totals);
-    return totals.map((t, i) => (t === max ? i : -1)).filter((i) => i >= 0);
+    let tied = totals.map((t, i) => (t === max ? i : -1)).filter((i) => i >= 0);
+    // Official rule (Hasbro): "In case of a tie, the player with the highest score before adding or
+    // deducting unplayed letters wins." Still tied after that = a shared win.
+    if (tied.length > 1 && Array.isArray(game.endAdjust)) {
+      const before = (i) => totals[i] - (Number(game.endAdjust[i] && game.endAdjust[i].adj) || 0);
+      const best = Math.max(...tied.map(before));
+      tied = tied.filter((i) => before(i) === best);
+    }
+    return tied;
+  }
+
+  /** True when the final scores were level and the official tie-break decided the winner. */
+  function wonOnTieBreak(game) {
+    const totals = playerTotals(game);
+    const max = Math.max(...totals);
+    return totals.filter((t) => t === max).length > 1 && winners(game).length === 1;
   }
 
   const api = {
     BINGO_BONUS,
     normalizeWord, normalizeRack, letterValue, tilesFromWord, scoreTiles, scoreTurn,
-    endGameAdjustments, playerTotals, currentPlayerIndex, winners,
+    endGameAdjustments, playerTotals, currentPlayerIndex, winners, wonOnTieBreak,
   };
 
   if (typeof module !== 'undefined' && module.exports) module.exports = api;

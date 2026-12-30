@@ -51,3 +51,15 @@ test('compact is much smaller than readable JSON', () => {
   const compact = JSON.stringify(C.encodeGame(g)).length;
   assert.ok(compact * 4 < readable, compact + ' vs ' + readable);
 });
+
+test('finished games keep each word\'s frozen tag; 0-point turns keep their bingo flag', () => {
+  const t1 = { type: 'play', player: 0, total: 31, words: [{ word: 'AARTI', score: 5, status: 'disputed-mine' }, { word: 'QI', score: 26, status: 'valid' }] };
+  const t2 = { type: 'void', player: 1, total: 0, bingo: true, words: [{ word: 'QZXV', score: 32, status: 'invalid' }] };
+  assert.equal(C.encodeTurn(t1), '0AARTI5dm,QI26v');
+  assert.equal(C.encodeTurn(t2), '1!QZXV32x*');
+  assert.deepEqual(C.decodeTurn('0AARTI5dm,QI26v'), t1);
+  assert.deepEqual(C.decodeTurn('1!QZXV32x*'), t2);
+  for (const s of C.STATUSES) assert.equal(C.decodeTurn(C.encodeTurn({ type: 'play', player: 0, words: [{ word: 'CAT', score: 5, status: s }] })).words[0].status, s);
+  // games in progress store no status
+  assert.equal(C.decodeTurn('0CAT5').words[0].status, undefined);
+});
