@@ -1,0 +1,259 @@
+/* =============================================================================
+   Score Keeper styles
+   1. Variables & base          7. Dialog
+   2. Layout                    8. Check word page
+   3. Forms & buttons           9. History & stats
+   4. Scoreboard & turn entry  10. Toast
+   5. Tiles & squares          11. Small screens
+   6. Tags, chips & tables     12. Dark mode
+                               13. Frame guard
+   ========================================================================== */
+
+/* ---- 1. Variables & base -------------------------------------------------- */
+:root {
+  --bg: #f4f1ea;
+  --card: #ffffff;
+  --ink: #222;
+  --muted: #6b6b6b;
+  --line: #e2ddd2;
+  --brand: #1f5f4a;
+  --brand-ink: #fff;
+  --tile: #f1d9a7;
+  --tile-edge: #c9a96a;
+  --dl: #a9d6f2;
+  --tl: #3d8fd1;
+  --dw: #f3b6c4;
+  --tw: #d9474b;
+  --ok: #1e8a4c;
+  --bad: #c62f33;
+  --warn: #b7791f;
+  --radius: 10px;
+  font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+}
+
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--bg); color: var(--ink); line-height: 1.4; }
+.hidden { display: none; }
+.muted { color: var(--muted); }
+.small { font-size: 0.85rem; }
+.ok-text { color: var(--ok); font-weight: 600; }
+.bad-text { color: var(--bad); font-weight: 600; }
+
+/* ---- 2. Layout ------------------------------------------------------------ */
+.app-header { background: var(--brand); color: var(--brand-ink); padding: 0.75rem 1rem 0; position: sticky; top: 0; z-index: 5; }
+.app-header h1 { margin: 0 0 0.5rem; font-size: 1.25rem; }
+.app-header .sub { font-weight: 400; opacity: 0.8; font-size: 0.9rem; }
+.tabs { display: flex; gap: 0.25rem; overflow-x: auto; }
+.tabs button { background: transparent; color: var(--brand-ink); border: 0; padding: 0.6rem 0.9rem; font-size: 0.95rem; border-radius: 8px 8px 0 0; cursor: pointer; opacity: 0.85; white-space: nowrap; }
+.tabs button.active { background: var(--bg); color: var(--brand); opacity: 1; font-weight: 600; }
+
+main { max-width: 860px; margin: 0 auto; padding: 1rem; }
+.card { background: var(--card); border: 1px solid var(--line); border-radius: var(--radius); padding: 1rem; margin-bottom: 1rem; }
+.card h2 { margin: 0 0 0.75rem; font-size: 1.1rem; }
+.card h3 { margin: 1rem 0 0.25rem; font-size: 0.95rem; }
+
+.row { display: flex; gap: 0.5rem; align-items: center; margin: 0.4rem 0; }
+.row.between { justify-content: space-between; }
+.row.end { justify-content: flex-end; }
+.row.wrap, .wrap { flex-wrap: wrap; }
+.grow { flex: 1; min-width: 0; }
+
+/* ---- 3. Forms & buttons --------------------------------------------------- */
+label.inline { display: flex; align-items: center; gap: 0.5rem; }
+label.check { display: inline-flex; align-items: center; gap: 0.35rem; margin: 0.5rem 1rem 0.5rem 0; cursor: pointer; }
+
+input[type=text], input[type=number], select, textarea {
+  font: inherit; padding: 0.55rem 0.65rem; border: 1px solid #c8c2b5; border-radius: 8px; background: #fff; color: var(--ink); min-width: 0;
+}
+textarea { width: 100%; font-family: ui-monospace, Menlo, Consolas, monospace; font-size: 0.85rem; }
+.name-list input { flex: 1; }
+.word-input { flex: 1; text-transform: uppercase; letter-spacing: 0.1em; font-weight: 600; }
+.score-input { width: 8rem; }
+input.upper { text-transform: uppercase; letter-spacing: 0.05em; }
+input.upper::placeholder { text-transform: none; letter-spacing: normal; }
+input:focus, select:focus, textarea:focus, button:focus-visible { outline: 2px solid var(--tl); outline-offset: 1px; }
+
+.btn { font: inherit; padding: 0.5rem 0.9rem; border-radius: 8px; border: 1px solid #c8c2b5; background: #faf8f3; color: var(--ink); cursor: pointer; text-decoration: none; display: inline-flex; align-items: center; gap: 0.3rem; white-space: nowrap; }
+.btn:hover:not(:disabled) { background: #f0ece2; }
+.btn:disabled { opacity: 0.5; cursor: not-allowed; }
+.btn.primary { background: var(--brand); color: #fff; border-color: var(--brand); }
+.btn.primary:hover:not(:disabled) { background: #184c3b; }
+.btn.danger { color: var(--bad); border-color: #e7b4b5; }
+.btn.big { padding: 0.65rem 1.3rem; font-weight: 600; }
+.btn.icon { padding: 0.3rem 0.55rem; }
+.btn.link { color: var(--brand); }
+.btn.tiny { padding: 0.15rem 0.5rem; font-size: 0.75rem; }
+.btn.tiny.ok { color: var(--ok); border-color: #9fd3b4; }
+.btn.tiny.bad { color: var(--bad); border-color: #e7b4b5; }
+.linkish { background: none; border: 0; padding: 0; color: var(--tl); text-decoration: underline; cursor: pointer; font: inherit; font-size: 0.85rem; }
+
+.segmented { display: inline-flex; border: 1px solid #c8c2b5; border-radius: 8px; overflow: hidden; margin-bottom: 0.75rem; flex-wrap: wrap; }
+.seg { font: inherit; border: 0; background: #faf8f3; padding: 0.45rem 0.9rem; cursor: pointer; border-right: 1px solid #c8c2b5; }
+.seg:last-child { border-right: 0; }
+.seg.active { background: var(--brand); color: #fff; }
+
+/* ---- 4. Scoreboard & turn entry ------------------------------------------- */
+.scoreboard { display: grid; grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); gap: 0.5rem; }
+.player { border: 2px solid var(--line); border-radius: var(--radius); padding: 0.6rem; text-align: center; }
+.player.current { border-color: var(--brand); background: #eef6f2; }
+.pname { font-weight: 600; overflow-wrap: anywhere; }
+.pscore { font-size: 2rem; font-weight: 700; }
+
+.draft-words { margin: 0.5rem 0; }
+.draft-word { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem; padding: 0.35rem 0; border-bottom: 1px solid var(--line); }
+.draft-word .pts { margin-left: auto; font-weight: 600; }
+.word-score { font-weight: 600; }
+.turn-total { font-size: 1.15rem; font-weight: 700; }
+.inline-check { min-height: 1.2rem; font-size: 0.9rem; }
+.rack-name { min-width: 7rem; font-weight: 600; }
+
+/* ---- 5. Tiles & squares --------------------------------------------------- */
+.palette { display: flex; flex-wrap: wrap; gap: 0.35rem; margin: 0.3rem 0 0.6rem; }
+.paint { font: inherit; font-size: 0.8rem; padding: 0.3rem 0.6rem; border-radius: 6px; border: 2px solid transparent; background: #eee; cursor: pointer; }
+.paint.active { border-color: var(--ink); font-weight: 700; }
+.paint.blank { background: #fff; border-style: dashed; border-color: #999; }
+.paint.blank.active { border-color: var(--ink); }
+
+/* premium squares, used on palette buttons and tiles */
+.p-DL { background: var(--dl) !important; }
+.p-TL { background: var(--tl) !important; color: #fff; }
+.p-DW { background: var(--dw) !important; }
+.p-TW { background: var(--tw) !important; color: #fff; }
+
+.tiles { display: flex; flex-wrap: wrap; gap: 0.3rem; min-height: 3.2rem; align-items: center; margin: 0.25rem 0; }
+.tile { position: relative; width: 2.8rem; height: 2.8rem; border-radius: 6px; border: 0; background: var(--tile); box-shadow: inset 0 -3px 0 var(--tile-edge); cursor: pointer; font: inherit; color: #222; padding: 0; }
+.tile .ch { font-size: 1.4rem; font-weight: 700; }
+.tile .val { position: absolute; right: 4px; bottom: 3px; font-size: 0.6rem; font-weight: 600; }
+.tile .prem { position: absolute; left: 3px; top: 2px; font-size: 0.55rem; font-weight: 700; }
+.tile.p-TL, .tile.p-TW { color: #fff; }
+.tile.blank .ch { color: #888; font-style: italic; }
+.tile.blank { outline: 2px dashed #888; outline-offset: -4px; }
+
+.mini-tiles { display: inline-flex; gap: 2px; vertical-align: middle; }
+.mini-tile { display: inline-block; width: 1.25rem; height: 1.25rem; line-height: 1.25rem; text-align: center; font-size: 0.75rem; font-weight: 700; background: var(--tile); color: #222; border-radius: 3px; }
+.mini-tile.blank { color: #888; font-style: italic; }
+
+/* ---- 6. Tags, chips & tables ---------------------------------------------- */
+/* words in turn tables */
+.plain-word { font-weight: 600; letter-spacing: 0.05em; }
+.void-word { text-decoration: line-through; color: var(--muted); font-weight: 600; letter-spacing: 0.05em; }
+
+/* pill tags */
+.badge { display: inline-block; font-size: 0.7rem; font-weight: 700; padding: 0.1rem 0.4rem; border-radius: 999px; border: 0; line-height: 1.3; font-family: inherit; }
+.badge.ok { background: #d8f0e2; color: var(--ok); }
+.badge.bad { background: #fadadb; color: var(--bad); }
+.badge.warn { background: #fbecd0; color: var(--warn); cursor: pointer; }
+.badge.pending { background: #eee; color: var(--muted); }
+.badge.bingo { background: #fff1b8; color: #7a5b00; }
+.badge.done { background: #e6e6e6; color: #444; }
+.badge.live { background: #d8f0e2; color: var(--ok); }
+/* word verdict tags: Valid / Invalid / Disputed / Unknown / My Word List / Manual */
+.badge.v-valid { background: var(--ok); color: #fff; }
+.badge.v-invalid { background: var(--bad); color: #fff; }
+.badge.v-disputed { background: #f0a400; color: #222; }
+.badge.v-unknown { background: #999; color: #fff; }
+.badge.v-mine { background: var(--ok); color: #fff; }
+.badge.v-manual { background: #8a8a8a; color: #fff; }
+
+/* per-source results */
+.validity { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 0.3rem; }
+.src-chips { display: inline-flex; flex-wrap: wrap; gap: 0.2rem; }
+.src-chip { font: inherit; font-size: 0.68rem; font-weight: 600; padding: 0.08rem 0.4rem; border-radius: 4px; border: 1px solid transparent; white-space: nowrap; }
+.src-chip.uncounted { opacity: 0.45; text-decoration: line-through; }
+.s-valid { background: #d8f0e2; color: var(--ok); }
+.s-invalid { background: #fadadb; color: var(--bad); }
+.s-error { background: #fbecd0; color: var(--warn); }
+button.src-chip.s-error { cursor: pointer; border-color: #e8c98a; }
+.s-unavailable { background: #eee; color: #777; }
+
+/* disputed words: links + "Add to my word list" / "Not valid" */
+.ruling { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 0.35rem; font-size: 0.85rem; }
+.ruling a { color: var(--tl); }
+.dispute-box { background: #fff6dc; border: 1px solid #f0d58a; border-radius: 8px; padding: 0.6rem; margin: 0.5rem 0; }
+
+/* word chips (recent lookups, my word list) */
+.recent { display: flex; flex-wrap: wrap; gap: 0.35rem; }
+.chip { font: inherit; font-size: 0.8rem; font-weight: 600; padding: 0.25rem 0.6rem; border-radius: 999px; border: 0; cursor: pointer; letter-spacing: 0.05em; }
+.chip.ok { background: #d8f0e2; color: var(--ok); }
+.chip.bad { background: #fadadb; color: var(--bad); }
+.chip.warn { background: #fbecd0; color: var(--warn); }
+.chip-x { background: none; border: 0; color: inherit; cursor: pointer; padding: 0 0 0 0.15rem; font-size: 0.75rem; opacity: 0.7; }
+.chip-x:hover { opacity: 1; }
+
+/* tables (turn log, sources, end-game preview) */
+.table-wrap { overflow-x: auto; }
+table.log { width: 100%; border-collapse: collapse; font-size: 0.9rem; }
+table.log th, table.log td { text-align: left; padding: 0.4rem 0.45rem; border-bottom: 1px solid var(--line); vertical-align: middle; }
+table.log th { font-size: 0.78rem; color: var(--muted); font-weight: 600; text-transform: uppercase; }
+table.log .num { text-align: right; font-variant-numeric: tabular-nums; }
+table.sources td { vertical-align: middle; }
+table.sources a { color: inherit; }
+tr.uncounted td { opacity: 0.55; }
+.play-words { display: flex; flex-wrap: wrap; gap: 0.5rem; align-items: center; }
+.played { display: inline-flex; align-items: center; gap: 0.2rem; }
+.adj-row td { background: #faf8f3; }
+
+/* ---- 7. Dialog ------------------------------------------------------------ */
+dialog.modal {
+  /* centred on top of the page; native showModal() does this too, the fixed fallback covers old browsers */
+  position: fixed; inset: 0; margin: auto; border: 0; padding: 0;
+  width: calc(100% - 2rem); max-width: 560px; max-height: calc(100vh - 2rem); overflow: auto;
+  background: var(--card); color: var(--ink); border-radius: var(--radius); box-shadow: 0 10px 40px rgba(0, 0, 0, 0.35); z-index: 20;
+}
+dialog.modal::backdrop { background: rgba(0, 0, 0, 0.5); }
+.modal-body { padding: 1rem 1.2rem; }
+.modal-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 1rem; }
+.modal-head h2 { margin: 0 0 0.6rem; font-size: 1.15rem; }
+.modal-close { background: none; border: 0; font-size: 1.2rem; line-height: 1; padding: 0.25rem 0.4rem; border-radius: 6px; cursor: pointer; color: var(--muted); }
+.modal-close:hover { background: var(--line); color: var(--ink); }
+.modal-word { padding: 0.45rem 0; border-bottom: 1px solid var(--line); }
+.modal-word .src-chips { margin-top: 0.25rem; }
+
+/* ---- 8. Check word page --------------------------------------------------- */
+.check-result { margin-top: 0.75rem; }
+.verdict { display: flex; justify-content: space-between; align-items: center; padding: 0.8rem 1rem; border-radius: var(--radius); font-size: 1.2rem; font-weight: 700; }
+.verdict.ok { background: #d8f0e2; color: var(--ok); }
+.verdict.bad { background: #fadadb; color: var(--bad); }
+.verdict.warn { background: #fbecd0; color: var(--warn); }
+.big-word { letter-spacing: 0.12em; }
+
+/* ---- 9. History & stats --------------------------------------------------- */
+.stat-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 0.5rem; margin-bottom: 0.75rem; }
+.stat { border: 1px solid var(--line); border-radius: var(--radius); padding: 0.6rem; }
+.stat-val { font-size: 1.2rem; font-weight: 700; overflow-wrap: anywhere; }
+
+.game-list { display: grid; gap: 0.5rem; }
+.game-card { font: inherit; text-align: left; background: #faf8f3; border: 1px solid var(--line); border-radius: var(--radius); padding: 0.6rem 0.8rem; cursor: pointer; color: inherit; }
+.game-card:hover { border-color: var(--brand); }
+.card-players { display: flex; flex-wrap: wrap; gap: 0.25rem 1rem; margin: 0.3rem 0; }
+.cp.winner { font-weight: 700; }
+
+/* ---- 10. Toast ------------------------------------------------------------ */
+.toast { position: fixed; left: 50%; bottom: 1.25rem; transform: translateX(-50%) translateY(150%); background: #222; color: #fff; padding: 0.6rem 1rem; border-radius: 8px; transition: transform 0.2s; max-width: 90vw; z-index: 10; }
+.toast.show { transform: translateX(-50%) translateY(0); }
+.toast.error { background: var(--bad); }
+
+/* ---- 11. Small screens (must follow the rules it overrides) --------------- */
+@media (max-width: 520px) {
+  .tile { width: 2.3rem; height: 2.3rem; }
+  .tile .ch { font-size: 1.15rem; }
+  .pscore { font-size: 1.6rem; }
+  .rack-name { min-width: 5rem; }
+}
+
+/* ---- 12. Dark mode (must follow the rules it overrides) ------------------- */
+@media (prefers-color-scheme: dark) {
+  :root { --bg: #171a19; --card: #212524; --ink: #eaeaea; --muted: #a0a0a0; --line: #343a38; }
+  .tabs button.active { background: var(--bg); color: #8fd3b5; }
+  input[type=text], input[type=number], select, textarea { background: #2a2f2d; color: var(--ink); border-color: #444; }
+  .btn, .seg, .game-card, .adj-row td { background: #2a2f2d; color: var(--ink); border-color: #444; }
+  .btn:hover:not(:disabled) { background: #333a37; }
+  .player.current { background: #1f3a30; }
+  .paint { background: #3a3f3d; color: var(--ink); }
+  .paint.blank { background: transparent; }
+  .s-unavailable { background: #3a3f3d; color: #aaa; }
+  .dispute-box { background: #3a3220; border-color: #6b5a2a; }
+}
+
+/* ---- 13. Frame guard: frame-guard.js adds "framed" when loaded inside a frame (clickjacking) */
+html.framed body { display: none !important; }

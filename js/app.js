@@ -1,0 +1,1072 @@
+/* UI layer. All user-provided text is rendered via textContent (see h()), never innerHTML. */
+(function () {
+  'use strict';
+
+  const S = window.Scoring;
+  const D = window.Dictionary;
+  const Store = window.Store;
+
+  // ---------------------------------------------------------------- helpers
+  /** Flatten child lists and drop null/false, so optional parts can be written as `cond && h(...)`
+   *  (the DOM's append/replaceChildren would otherwise print them as the text "null"/"false"). */
+  function nodes(kids) {
+    return kids.flat(Infinity).filter((k) => k != null && k !== false);
+  }
+
+  function h(tag, attrs, ...kids) {
+    const el = document.createElement(tag);
+    if (attrs) {
+      for (const [k, v] of Object.entries(attrs)) {
+        if (v == null || v === false) continue;
+        if (k === 'class') el.className = v;
+        else if (k.startsWith('on') && typeof v === 'function') el.addEventListener(k.slice(2), v);
+        else if (k === 'value') el.value = v;
+        else if (k === 'checked') el.checked = !!v;
+        else el.setAttribute(k, v === true ? '' : String(v));
+      }
+    }
+    el.append(...nodes(kids).map((k) => (k instanceof Node ? k : String(k))));
+    return el;
+  }
+
+  const fill = (el, ...kids) => el.replaceChildren(...nodes(kids));
+  const add = (el, ...kids) => el.append(...nodes(kids));
+
+  function uid() {
+    const rnd = window.crypto && crypto.getRandomValues ? crypto.getRandomValues(new Uint32Array(1))[0] : Math.floor(Math.random() * 2 ** 32);
+    return Date.now().toString(36) + rnd.toString(36);
+  }
+
+  function fmtDate(ts) {
+    return ts ? new Date(ts).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' }) : '';
+  }
+
+  function fmtDuration(ms) {
+    if (!ms || ms < 0) return '';
+    const m = Math.round(ms / 60000);
+    return m < 60 ? m + ' min' : Math.floor(m / 60) + ' h ' + (m % 60) + ' min';
+  }
+
+  let toastTimer = null;
+  function toast(msg, kind) {
+    const el = document.getElementById('toast');
+    el.textContent = msg;
+    el.className = 'toast show' + (kind ? ' ' + kind : '');
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => { el.className = 'toast'; }, 3500);
+  }
+
+  window.addEventListener('storage-error', () => {
+    toast('Could not save to local storage (storage full or disabled).', 'error');
+  });
+
+  // ---------------------------------------------------------------- state
+  let settings = Store.loadSettings();
+  // Saved games keep only players, scores and the words played (no tiles, checks or per-turn times).
+  function slimWord(w) {
+    return { word: S.normalizeWord(w && w.word), score: Number(w && w.score) || 0 };
+  }
+  /** Words typed next to a manually entered score: uppercase letters only, like every other word. */
+  function manualWords(note) {
+    return String(note || '').toUpperCase().split(/[^A-Z]+/).filter(Boolean).map((w) => w.slice(0, 15)).slice(0, 10);
+  }
+
+  function slimTurn(t) {
+    const out = { type: t.type, player: t.player, total: Number(t.total) || 0 };
+    if (t.type === 'play' || t.type === 'void') out.words = (t.words || []).map(slimWord);
+    if (t.bingo) out.bingo = true;
+    if (t.note && manualWords(t.note).length) out.note = manualWords(t.note).join(' ');
+    return out;
+  }
+  let games = Store.loadGames();
+  let activeId = Store.loadActiveId();
+  let view = 'game';
+  let historyDetailId = null;
+  let endingGame = false;
+  let draft = newDraft();
+  let newGameNames = (settings.lastPlayers && settings.lastPlayers.length ? settings.lastPlayers : ['', '']).slice(0, 4);
+
+  function newDraft() {
+    return { mode: 'words', word: '', tiles: [], paint: 'DL', words: [], bingo: false, score: '', note: '', passType: 'pass', player: null };
+  }
+
+  function save() {
+    Store.saveGames(games);
+    Store.saveActiveId(activeId);
+  }
+
+  function activeGame() {
+    return games.find((g) => g.id === activeId && g.status === 'active') || null;
+  }
+
+  // Async dictionary results re-render only the parts that show them.
+  const liveRefreshers = new Set();
+  function softRefresh() {
+    for (const fn of Array.from(liveRefreshers)) fn();
+  }
+
+  /** Keep only what we need from a lookup on the word object stored in a game. */
+  function compactResults(results) {
+    const out = {};
+    for (const s of D.SOURCES) {
+      const r = results[s.id];
+      if (r) out[s.id] = r.detail ? { status: r.status, detail: r.detail } : { status: r.status };
+    }
+    return out;
+  }
+
+  function checkWordObj(w, force) {
+    w.checking = true;
+    D.check(w.word, settings, { force: !!force })
+      .then((r) => { w.check = { results: compactResults(r.results) }; })
+      .catch((e) => { w.check = { error: e.message, results: {} }; })
+      .finally(() => {
+        delete w.checking;
+        save();
+        softRefresh();
+      });
+  }
+
+  const STATUS_ICON = { valid: '✔', invalid: '✖', error: '⚠', unavailable: '—' };
+  const STATUS_TEXT = { valid: 'valid', invalid: 'not found', error: 'error', unavailable: 'n/a' };
+  const VERDICT_TEXT = { valid: 'Valid', invalid: 'Invalid', disputed: 'Disputed', unknown: 'Unknown' };
+
+  /** The coloured tag for a word: green Valid / My Word List, red Invalid, orange Disputed. */
+  function verdictTag(c, ruling) {
+    if (ruling === true && c.verdict !== 'valid') return h('span', { class: 'badge v-mine', title: 'In your word list' }, 'My Word List');
+    if (ruling === false) return h('span', { class: 'badge v-invalid', title: 'You marked this word invalid' }, 'Invalid');
+    return h('span', { class: 'badge v-' + c.verdict, title: verdictTitle(c) }, VERDICT_TEXT[c.verdict]);
+  }
+
+  /** One chip per source, always showing what each source said. */
+  function sourceChips(results, onRetry) {
+    const counted = D.countedIds(settings);
+    return h('span', { class: 'src-chips' }, D.SOURCES.map((s) => {
+      const r = (results && results[s.id]) || { status: 'unavailable', detail: 'not checked' };
+      const isCounted = counted.includes(s.id);
+      const title = s.name + ': ' + STATUS_TEXT[r.status] + (r.detail ? ' — ' + r.detail : '') +
+        (isCounted ? '' : ' (not counted toward the verdict)') + (r.status === 'error' && onRetry ? ' (click to retry)' : '');
+      const attrs = { class: 'src-chip s-' + r.status + (isCounted ? '' : ' uncounted'), title, 'aria-label': title };
+      return r.status === 'error' && onRetry
+        ? h('button', Object.assign(attrs, { onclick: onRetry }), s.short + ' ' + STATUS_ICON[r.status])
+        : h('span', attrs, s.short + ' ' + STATUS_ICON[r.status]);
+    }));
+  }
+
+  /** Ruling controls + official links for a disputed word. */
+  function rulingControls(word, after) {
+    const ruling = Store.getRuling(word);
+    const set = (v) => { Store.setRuling(word, v); (after || softRefresh)(); };
+    if (typeof ruling === 'boolean') {
+      return h('span', { class: 'ruling' }, h('strong', { class: ruling ? 'ok-text' : 'bad-text' }, ruling ? 'In your word list' : 'You marked it not valid'),
+        ' ', h('button', { class: 'linkish', onclick: () => set(undefined) }, 'undo'));
+    }
+    return h('span', { class: 'ruling' },
+      h('span', { class: 'small' }, 'Check an official dictionary: '),
+      D.OFFICIAL_LINKS.map((l) => h('a', { href: l.url(word), target: '_blank', rel: 'noopener noreferrer', class: 'small' }, l.label + ' ↗')),
+      h('button', { class: 'btn tiny ok', onclick: () => set(true) }, 'Add to my word list'),
+      h('button', { class: 'btn tiny bad', onclick: () => set(false) }, 'Not valid'));
+  }
+
+  /** Per-source chips + overall verdict for a word stored in a game. */
+  function validityBadge(w) {
+    if (w.checking) return h('span', { class: 'badge pending', title: 'Checking…' }, 'checking…');
+    // Draft words carry their live check; saved words are re-evaluated from the local lists.
+    const results = w.check ? w.check.results : D.localResults(w.word);
+    if (!results) return null;
+    const retry = w.check
+      ? () => { checkWordObj(w); softRefresh(); }
+      : () => { D.check(w.word, settings, { force: true }).then(softRefresh, softRefresh); };
+    const c = D.consensus(results, settings);
+    const ruling = Store.getRuling(w.word);
+    return h('span', { class: 'validity' },
+      sourceChips(results, retry),
+      verdictTag(c, ruling),
+      c.verdict === 'disputed' && typeof ruling !== 'boolean' ? rulingControls(w.word) : null);
+  }
+
+  /** Turn tables: always a Valid / Invalid / My Word List tag; per-source results only for disputed words. */
+  function logValidity(w) {
+    const results = D.localResults(w.word);
+    if (!results) return null;
+    const c = D.consensus(results, settings);
+    const ruling = Store.getRuling(w.word);
+    if (c.verdict === 'disputed') return validityBadge(w);
+    return verdictTag(c, ruling);
+  }
+
+  function verdictTitle(c) {
+    if (c.verdict === 'disputed') return 'Sources disagree. Valid in: ' + c.validBy.join(', ') + '; not in: ' + c.invalidBy.join(', ');
+    if (c.verdict === 'unknown') return 'No source could be reached';
+    return (c.answered === c.total ? 'All ' : c.answered + ' of ' + c.total + ' ') + 'sources agree';
+  }
+
+  function miniTiles(w) {
+    if (!w.tiles || !w.tiles.length) return h('span', { class: 'plain-word' }, w.word);
+    return h('span', { class: 'mini-tiles' }, w.tiles.map((t) =>
+      h('span', { class: 'mini-tile' + (t.prem ? ' p-' + t.prem : '') + (t.blank ? ' blank' : ''), title: t.prem || '' }, t.ch)));
+  }
+
+  // ---------------------------------------------------------------- routing
+  const VIEWS = { game: renderGame, check: renderCheck, history: renderHistory, settings: renderSettings };
+
+  function go(v) {
+    if (location.hash !== '#' + v) location.hash = v;
+    else { view = v; render(); }
+  }
+
+  window.addEventListener('hashchange', () => {
+    const v = location.hash.slice(1);
+    view = VIEWS[v] ? v : 'game';
+    if (view !== 'history') historyDetailId = null;
+    render();
+  });
+
+  function render() {
+    liveRefreshers.clear();
+    document.querySelectorAll('.tabs button').forEach((b) => {
+      b.classList.toggle('active', b.dataset.view === view);
+      b.setAttribute('aria-current', b.dataset.view === view ? 'page' : 'false');
+    });
+    const root = document.getElementById('view');
+    root.replaceChildren();
+    VIEWS[view](root);
+  }
+
+  // ---------------------------------------------------------------- new game
+  function knownNames() {
+    const set = new Set();
+    games.forEach((g) => g.players.forEach((p) => set.add(p.name)));
+    return Array.from(set).sort((a, b) => a.localeCompare(b));
+  }
+
+  function renderNewGame(root) {
+    const inProgress = games.filter((g) => g.status === 'active');
+    const list = h('div', { class: 'name-list' });
+    const datalist = h('datalist', { id: 'known-names' }, knownNames().map((n) => h('option', { value: n })));
+
+    function paintNames() {
+      fill(list, ...newGameNames.map((name, i) => h('div', { class: 'row' },
+        h('input', {
+          type: 'text', maxlength: 30, list: 'known-names', placeholder: 'Player ' + (i + 1), value: name,
+          'aria-label': 'Player ' + (i + 1) + ' name',
+          oninput: (e) => { newGameNames[i] = e.target.value; },
+        }),
+        newGameNames.length > 1 && h('button', { class: 'btn icon', title: 'Remove player', 'aria-label': 'Remove player', onclick: () => { newGameNames.splice(i, 1); paintNames(); } }, '✕'),
+      )));
+    }
+    paintNames();
+
+    function start() {
+      const players = newGameNames.map((n, i) => ({ name: (n || '').trim().slice(0, 30) || 'Player ' + (i + 1) }));
+      const g = { id: uid(), createdAt: Date.now(), finishedAt: null, status: 'active', players, turns: [], endAdjust: null };
+      games.unshift(g);
+      activeId = g.id;
+      settings.lastPlayers = players.map((p) => p.name);
+      Store.saveSettings(settings);
+      draft = newDraft();
+      endingGame = false;
+      save();
+      render();
+    }
+
+    add(root, 
+      h('section', { class: 'card' },
+        h('h2', null, 'New game'),
+        h('p', { class: 'muted' }, 'Enter 1–4 players in turn order. The first player plays first.'),
+        datalist, list,
+        h('div', { class: 'row' },
+          h('button', { class: 'btn', disabled: newGameNames.length >= 4, onclick: () => { newGameNames.push(''); paintNames(); render(); } }, '+ Add player'),
+          h('button', { class: 'btn primary', onclick: start }, 'Start game'))),
+      inProgress.length > 0 && h('section', { class: 'card' },
+        h('h2', null, 'Games in progress'),
+        inProgress.map((g) => h('div', { class: 'row between' },
+          h('span', null, g.players.map((p) => p.name).join(' vs '), ' ', h('span', { class: 'muted small' }, fmtDate(g.createdAt))),
+          h('button', { class: 'btn', onclick: () => { activeId = g.id; draft = newDraft(); save(); render(); } }, 'Resume')))),
+    );
+  }
+
+  // ---------------------------------------------------------------- active game
+  function renderGame(root) {
+    const g = activeGame();
+    if (!g) return renderNewGame(root);
+    const totals = S.playerTotals(g);
+    const cur = S.currentPlayerIndex(g);
+    if (draft.player == null || draft.player >= g.players.length) draft.player = cur;
+
+    add(root, 
+      h('section', { class: 'card' },
+        h('div', { class: 'row between' }, h('h2', null, 'Scoreboard'), h('span', { class: 'muted' }, 'Turn ' + (g.turns.length + 1))),
+        h('div', { class: 'scoreboard' }, g.players.map((p, i) => h('div', { class: 'player' + (i === cur ? ' current' : '') },
+          h('div', { class: 'pname' }, p.name),
+          h('div', { class: 'pscore' }, String(totals[i])),
+          h('div', { class: 'muted small' }, i === cur ? 'to play' : '\u00a0'))))),
+      endingGame ? endGamePanel(g) : turnPanel(g),
+      turnLogCard(g),
+      h('section', { class: 'card row wrap' },
+        h('button', { class: 'btn', disabled: !g.turns.length, onclick: () => undoTurn(g) }, '↶ Undo last turn'),
+        !endingGame && h('button', { class: 'btn', onclick: () => { endingGame = true; render(); } }, 'End game…'),
+        h('button', { class: 'btn', onclick: () => { activeId = null; save(); render(); } }, 'Pause (keep in history)'),
+        h('button', { class: 'btn danger', onclick: () => deleteGame(g.id) }, 'Delete game')),
+    );
+  }
+
+  function undoTurn(g) {
+    const t = g.turns.pop();
+    if (!t) return;
+    save();
+    draft = newDraft();
+    draft.player = t.player;
+    toast('Removed last turn (' + g.players[t.player].name + ', ' + t.total + ' pts)');
+    render();
+  }
+
+  function deleteGame(id) {
+    const g = games.find((x) => x.id === id);
+    if (!g) return;
+    if (!confirm('Delete this game (' + g.players.map((p) => p.name).join(' vs ') + ')? This cannot be undone.')) return;
+    games = games.filter((x) => x.id !== id);
+    if (activeId === id) activeId = null;
+    historyDetailId = null;
+    save();
+    render();
+  }
+
+  const PAINTS = [
+    { key: '', label: 'Normal' },
+    { key: 'DL', label: 'Double letter' },
+    { key: 'TL', label: 'Triple letter' },
+    { key: 'DW', label: 'Double word' },
+    { key: 'TW', label: 'Triple word' },
+    { key: 'BLANK', label: 'Blank tile' },
+  ];
+
+  function turnPanel(g) {
+    const body = h('div');
+    const modeBtn = (m, label) => h('button', {
+      class: 'seg' + (draft.mode === m ? ' active' : ''), onclick: () => { draft.mode = m; render(); },
+    }, label);
+
+    const sec = h('section', { class: 'card' },
+      h('div', { class: 'row between wrap' },
+        h('h2', null, 'Enter turn'),
+        h('label', { class: 'inline' }, 'Player ',
+          h('select', { onchange: (e) => { draft.player = +e.target.value; } },
+            g.players.map((p, i) => h('option', { value: i, selected: i === draft.player }, p.name))))),
+      h('div', { class: 'segmented', role: 'group', 'aria-label': 'Entry mode' },
+        modeBtn('words', 'Type words'), modeBtn('score', 'Enter score'), modeBtn('pass', 'Pass / Exchange')),
+      body);
+
+    if (draft.mode === 'words') wordsMode(body, g);
+    else if (draft.mode === 'score') scoreMode(body, g);
+    else passMode(body, g);
+    return sec;
+  }
+
+  function wordsMode(body, g) {
+    const tilesEl = h('div', { class: 'tiles', 'aria-live': 'polite' });
+    const wordScoreEl = h('span', { class: 'word-score' });
+    const wordsEl = h('div', { class: 'draft-words' });
+    const totalEl = h('div', { class: 'turn-total' });
+    const checkEl = h('div', { class: 'inline-check' });
+    const paletteEl = h('div', { class: 'palette', role: 'group', 'aria-label': 'Square type to apply' });
+
+    const input = h('input', {
+      type: 'text', class: 'word-input', placeholder: 'Type a word', value: draft.word, maxlength: 15,
+      autocapitalize: 'characters', autocomplete: 'off', spellcheck: 'false', 'aria-label': 'Word',
+      oninput: (e) => {
+        draft.word = e.target.value;
+        draft.tiles = S.tilesFromWord(draft.word, draft.tiles);
+        checkEl.replaceChildren();
+        paintTiles();
+      },
+      onkeydown: (e) => { if (e.key === 'Enter') { e.preventDefault(); addWord(); } },
+    });
+
+    function paintPalette() {
+      fill(paletteEl, ...PAINTS.map((p) => h('button', {
+        class: 'paint' + (p.key && p.key !== 'BLANK' ? ' p-' + p.key : '') + (p.key === 'BLANK' ? ' blank' : '') + (draft.paint === p.key ? ' active' : ''),
+        'aria-pressed': draft.paint === p.key ? 'true' : 'false',
+        onclick: () => { draft.paint = p.key; paintPalette(); },
+      }, p.label)));
+    }
+
+    function paintTiles() {
+      fill(tilesEl, ...draft.tiles.map((t, i) => h('button', {
+        class: 'tile' + (t.prem ? ' p-' + t.prem : '') + (t.blank ? ' blank' : ''),
+        title: 'Tap to apply: ' + (PAINTS.find((p) => p.key === draft.paint) || PAINTS[0]).label,
+        'aria-label': t.ch + (t.prem ? ' on ' + t.prem : '') + (t.blank ? ' (blank)' : ''),
+        onclick: () => {
+          const tile = draft.tiles[i];
+          if (draft.paint === 'BLANK') tile.blank = !tile.blank;
+          else if (draft.paint === '') { tile.prem = ''; tile.blank = false; }
+          else tile.prem = tile.prem === draft.paint ? '' : draft.paint;
+          paintTiles();
+        },
+      }, h('span', { class: 'ch' }, t.ch), h('span', { class: 'val' }, t.blank ? '0' : String(S.letterValue(t.ch))),
+      t.prem ? h('span', { class: 'prem' }, t.prem) : null)));
+      if (!draft.tiles.length) tilesEl.append(h('span', { class: 'muted' }, 'Type a word, then tap letters to mark premium squares or blanks.'));
+      wordScoreEl.textContent = draft.tiles.length ? 'Word score: ' + S.scoreTiles(draft.tiles) : '';
+      paintTotal();
+    }
+
+    function paintWords() {
+      fill(wordsEl, ...draft.words.map((w, i) => h('div', { class: 'draft-word' },
+        miniTiles(w), h('span', { class: 'pts' }, w.score + ' pts'), validityBadge(w),
+        h('button', { class: 'btn icon', title: 'Remove word', 'aria-label': 'Remove ' + w.word, onclick: () => { draft.words.splice(i, 1); paintWords(); paintTotal(); } }, '✕'))));
+    }
+
+    function paintTotal() {
+      const pending = draft.tiles.length ? S.scoreTiles(draft.tiles) : 0;
+      const total = S.scoreTurn(draft.words, draft.bingo) + pending;
+      totalEl.textContent = 'Turn total: ' + total + (pending && draft.words.length ? ' (incl. word being typed)' : '');
+    }
+
+    function addWord() {
+      if (draft.tiles.length < 1) return;
+      const w = { word: draft.tiles.map((t) => t.ch).join(''), tiles: draft.tiles.map((t) => ({ ...t })), score: S.scoreTiles(draft.tiles) };
+      draft.words.push(w);
+      if (settings.autoCheck && w.word.length >= 2) checkWordObj(w);
+      draft.word = '';
+      draft.tiles = [];
+      input.value = '';
+      checkEl.replaceChildren();
+      paintTiles();
+      paintWords();
+      input.focus();
+    }
+
+    function checkCurrent() {
+      const word = S.normalizeWord(draft.word);
+      if (word.length < 2) return toast('Type a word of at least 2 letters first');
+      fill(checkEl, h('span', { class: 'muted' }, 'Checking ' + word + '…'));
+      const show = (r) => {
+        if (S.normalizeWord(draft.word) !== word || !checkEl.isConnected) return;
+        const fake = { word, check: { results: r.results } };
+        fill(checkEl, h('strong', null, word + ': '), validityBadge(fake));
+      };
+      D.check(word, settings).then((r) => {
+        show(r);
+        liveRefreshers.add(() => show(r)); // repaint after a ruling is recorded
+      }).catch((e) => fill(checkEl, h('span', { class: 'bad-text' }, e.message)));
+    }
+
+    liveRefreshers.add(() => { if (wordsEl.isConnected) paintWords(); });
+
+    add(body, 
+      h('div', { class: 'row' }, input,
+        h('button', { class: 'btn', onclick: checkCurrent }, 'Check'),
+        h('button', { class: 'btn primary', onclick: addWord }, '+ Add word')),
+      checkEl,
+      h('div', { class: 'muted small' }, 'Mark squares:'), paletteEl,
+      tilesEl, wordScoreEl,
+      h('p', { class: 'muted small' }, 'Tip: add each word formed this turn (main word and cross-words). Only mark premium squares covered by newly placed tiles.'),
+      wordsEl,
+      h('label', { class: 'check' }, h('input', { type: 'checkbox', checked: draft.bingo, onchange: (e) => { draft.bingo = e.target.checked; paintTotal(); } }),
+        ' Used all 7 tiles (bingo, +' + S.BINGO_BONUS + ')'),
+      h('div', { class: 'row between' }, totalEl,
+        h('button', { class: 'btn primary big submit-turn', onclick: () => submitTurn(g) }, 'Submit turn')),
+    );
+    paintPalette();
+    paintTiles();
+    paintWords();
+    setTimeout(() => { if (input.isConnected) input.focus(); }, 0);
+  }
+
+  function scoreMode(body, g) {
+    add(body, 
+      h('div', { class: 'row wrap' },
+        h('input', { type: 'number', inputmode: 'numeric', class: 'score-input', placeholder: 'Points', value: draft.score, 'aria-label': 'Points',
+          oninput: (e) => { draft.score = e.target.value; },
+          onkeydown: (e) => { if (e.key === 'Enter') submitTurn(g); } }),
+        h('input', { type: 'text', class: 'grow upper', maxlength: 100, placeholder: 'Word(s) played (optional)', value: draft.note, 'aria-label': 'Words played',
+          autocapitalize: 'characters', autocomplete: 'off', spellcheck: 'false',
+          oninput: (e) => { draft.note = e.target.value; } })),
+      h('div', { class: 'row end' }, h('button', { class: 'btn primary big submit-turn', onclick: () => submitTurn(g) }, 'Submit turn')));
+  }
+
+  function passMode(body, g) {
+    const radio = (val, label) => h('label', { class: 'check' },
+      h('input', { type: 'radio', name: 'passType', value: val, checked: draft.passType === val, onchange: () => { draft.passType = val; } }), ' ' + label);
+    add(body, 
+      h('div', { class: 'row' }, radio('pass', 'Pass'), radio('exchange', 'Exchange tiles')),
+      h('div', { class: 'row end' }, h('button', { class: 'btn primary big', onclick: () => submitTurn(g) }, 'Submit (0 pts)')));
+  }
+
+  /**
+   * Ask what to do with words that aren't valid. Resolves to 'add', 'zero' or 'cancel'.
+   * @param {{word:string, results:Object|null, c:Object|null, reason:string}[]} problems
+   */
+  function askInvalidWords(problems) {
+    return new Promise((resolve) => {
+      const prev = document.activeElement;
+      let done = false;
+      const close = (choice) => {
+        if (done) return;
+        done = true;
+        if (typeof dlg.close === 'function' && dlg.open) dlg.close();
+        dlg.remove();
+        if (prev && prev.focus) prev.focus();
+        resolve(choice);
+      };
+      const allSingle = problems.every((p) => p.word.length < 2);
+      const addBtn = h('button', { class: 'btn primary', disabled: allSingle, onclick: () => close('add') }, 'Add to my word list and submit');
+      const zeroBtn = h('button', { class: 'btn danger', onclick: () => close('zero') }, 'Record as 0-point turn');
+      const dlg = h('dialog', { class: 'modal', 'aria-labelledby': 'invalid-title',
+        // Esc key -> native "cancel" event; a click on the backdrop lands on the <dialog> itself
+        oncancel: (e) => { e.preventDefault(); close('cancel'); },
+        onclick: (e) => { if (e.target === dlg) close('cancel'); } },
+        h('div', { class: 'modal-body' },
+          h('div', { class: 'modal-head' },
+            h('h2', { id: 'invalid-title' }, problems.length === 1 ? 'This word is not valid' : 'These words are not valid'),
+            h('button', { class: 'modal-close', 'aria-label': 'Close', title: 'Close', onclick: () => close('cancel') }, '✕')),
+          h('div', { class: 'modal-words' }, problems.map((p) => h('div', { class: 'modal-word' },
+            h('div', null, h('strong', { class: 'big-word' }, p.word), ' ', h('span', { class: 'small muted' }, p.reason)),
+            p.results ? sourceChips(p.results) : null))),
+          problems.some((p) => p.c && p.c.verdict === 'disputed')
+            ? h('p', { class: 'small' }, 'Sources disagree on some words. Check an official dictionary: ',
+              D.OFFICIAL_LINKS.map((l) => h('a', { href: l.url(problems[0].word), target: '_blank', rel: 'noopener noreferrer' }, l.label + ' ↗ '))) : null,
+          h('p', { class: 'small muted' }, 'Adding a word to your word list makes it count as valid in future games (manage it in Settings). ' +
+            'Recording a 0-point turn keeps the words in the history, marked as invalid.'),
+          h('div', { class: 'row wrap end' },
+            h('button', { class: 'btn', onclick: () => close('cancel') }, 'Cancel'),
+            zeroBtn, addBtn)));
+      document.body.append(dlg);
+      if (typeof dlg.showModal === 'function') dlg.showModal(); // centred, page behind is inert
+      else dlg.setAttribute('open', ''); // very old browsers: styled as a fixed, centred box by CSS
+      (allSingle ? zeroBtn : addBtn).focus();
+    });
+  }
+
+  /** Check every word of the turn; returns the ones that are not valid (or disputed without a decision). */
+  async function findInvalidWords(words) {
+    const problems = [];
+    let unverified = 0;
+    await Promise.all(words.map(async (w) => {
+      if (w.word.length < 2) {
+        problems.push({ word: w.word, results: null, c: null, reason: 'single letters are not words' });
+        return;
+      }
+      let r;
+      try { r = await D.check(w.word, settings); } catch (e) { unverified += 1; return; }
+      w.check = { results: compactResults(r.results) };
+      const c = D.consensus(r.results, settings);
+      const ruling = Store.getRuling(w.word);
+      const eff = D.effectiveValidity(c.verdict, ruling);
+      if (eff === false) {
+        problems.push({ word: w.word, results: r.results, c, reason: ruling === false ? 'you marked it not valid' : 'not found in any counted source' });
+      } else if (eff === null && c.verdict === 'disputed') {
+        problems.push({ word: w.word, results: r.results, c, reason: 'disputed: valid in ' + c.validBy.join(', ') + '; not in ' + c.invalidBy.join(', ') });
+      } else if (eff === null) {
+        unverified += 1;
+      }
+    }));
+    const order = words.map((w) => w.word);
+    problems.sort((a, b) => order.indexOf(a.word) - order.indexOf(b.word));
+    return { problems, unverified };
+  }
+
+  let submitting = false;
+  async function submitTurn(g) {
+    if (submitting) return;
+    let turn;
+    let note = '';
+    if (draft.mode === 'words') {
+      if (draft.tiles.length) {
+        draft.words.push({ word: draft.tiles.map((t) => t.ch).join(''), tiles: draft.tiles.map((t) => ({ ...t })), score: S.scoreTiles(draft.tiles) });
+        draft.word = '';
+        draft.tiles = [];
+      }
+      if (!draft.words.length) return toast('Add at least one word, or switch to "Enter score"');
+      submitting = true;
+      document.querySelectorAll('.submit-turn').forEach((b) => { b.disabled = true; b.textContent = 'Checking words…'; });
+      let found;
+      try { found = await findInvalidWords(draft.words); } finally { submitting = false; }
+      if (activeGame() !== g) return; // game changed while checking
+      if (found.problems.length) {
+        const choice = await askInvalidWords(found.problems);
+        if (choice === 'cancel') { render(); return; }
+        if (choice === 'add') found.problems.forEach((p) => { if (p.word.length >= 2) Store.setRuling(p.word, true); });
+        if (choice === 'zero') turn = { type: 'void', words: draft.words.map(slimWord), total: 0 };
+      }
+      if (!turn) {
+        turn = { type: 'play', words: draft.words.map(slimWord), total: S.scoreTurn(draft.words, draft.bingo) };
+        if (draft.bingo) turn.bingo = true;
+      }
+      if (found.unverified) note = ' (could not verify ' + found.unverified + ' word' + (found.unverified > 1 ? 's' : '') + ')';
+    } else if (draft.mode === 'score') {
+      const n = parseInt(draft.score, 10);
+      if (!Number.isFinite(n) || Math.abs(n) > 2000) return toast('Enter a valid score');
+      turn = { type: 'score', total: n };
+      const words = manualWords(draft.note);
+      if (words.length) turn.note = words.join(' ');
+    } else {
+      turn = { type: draft.passType === 'exchange' ? 'exchange' : 'pass', total: 0 };
+    }
+    turn.player = draft.player;
+    g.turns.push(turn);
+    save();
+    const mode = draft.mode;
+    draft = newDraft();
+    draft.mode = mode === 'pass' ? 'words' : mode;
+    toast(g.players[turn.player].name + ': ' + turn.total + ' pts' + (turn.type === 'void' ? ' (not valid)' : '') + note);
+    render();
+  }
+
+  function endGamePanel(g) {
+    const racks = g.players.map(() => '');
+    const preview = h('div', { class: 'end-preview' });
+    function paint() {
+      const adj = S.endGameAdjustments(racks);
+      const totals = S.playerTotals(g);
+      fill(preview, h('table', { class: 'log' },
+        h('thead', null, h('tr', null, h('th', null, 'Player'), h('th', null, 'Current'), h('th', null, 'Adjust'), h('th', null, 'Final'))),
+        h('tbody', null, g.players.map((p, i) => h('tr', null, h('td', null, p.name), h('td', null, String(totals[i])),
+          h('td', { class: adj[i] < 0 ? 'bad-text' : adj[i] > 0 ? 'ok-text' : '' }, (adj[i] > 0 ? '+' : '') + adj[i]),
+          h('td', null, h('strong', null, String(totals[i] + adj[i]))))))));
+    }
+    function finish(withAdj) {
+      const adj = S.endGameAdjustments(racks);
+      g.endAdjust = withAdj ? racks.map((r, i) => ({ rack: S.normalizeRack(r), adj: adj[i] })) : null;
+      g.status = 'finished';
+      g.finishedAt = Date.now();
+      activeId = null;
+      endingGame = false;
+      save();
+      historyDetailId = g.id;
+      go('history');
+    }
+    paint();
+    return h('section', { class: 'card' },
+      h('h2', null, 'End game'),
+      h('p', { class: 'muted' }, 'Enter the tiles left on each rack (use ? for a blank). Leave empty for the player who went out — they receive everyone else\'s remaining tile values.'),
+      g.players.map((p, i) => h('div', { class: 'row' },
+        h('label', { class: 'inline grow' }, h('span', { class: 'rack-name' }, p.name),
+          h('input', { type: 'text', maxlength: 7, autocapitalize: 'characters', placeholder: 'e.g. QE?', 'aria-label': p.name + ' remaining tiles',
+            oninput: (e) => { racks[i] = e.target.value; paint(); } })))),
+      preview,
+      h('div', { class: 'row wrap end' },
+        h('button', { class: 'btn', onclick: () => { endingGame = false; render(); } }, 'Cancel'),
+        h('button', { class: 'btn', onclick: () => finish(false) }, 'Finish without adjustments'),
+        h('button', { class: 'btn primary', onclick: () => finish(true) }, 'Finish game')));
+  }
+
+  function turnLogCard(g) {
+    const holder = h('section', { class: 'card' });
+    const paint = () => {
+      fill(holder, h('h2', null, 'Turns'), g.turns.length ? turnTable(g) : h('p', { class: 'muted' }, 'No turns yet.'));
+    };
+    paint();
+    liveRefreshers.add(() => { if (holder.isConnected) paint(); });
+    return holder;
+  }
+
+  function turnTable(g) {
+    const running = g.players.map(() => 0);
+    const rows = g.turns.map((t, idx) => {
+      running[t.player] += Number(t.total) || 0;
+      let play;
+      if (t.type === 'play') {
+        play = h('div', { class: 'play-words' }, t.words.map((w) => h('span', { class: 'played' }, miniTiles(w), h('span', { class: 'muted small' }, ' ' + w.score), logValidity(w))),
+          t.bingo ? h('span', { class: 'badge bingo' }, 'BINGO +' + S.BINGO_BONUS) : null);
+      } else if (t.type === 'void') {
+        play = h('div', { class: 'play-words' }, t.words.map((w) => h('span', { class: 'played' }, h('span', { class: 'void-word' }, w.word),
+          h('span', { class: 'badge v-invalid', title: 'Recorded as invalid: 0 points' }, 'Invalid'))),
+          h('span', { class: 'muted small' }, '0 pts'));
+      } else if (t.type === 'score') {
+        const words = manualWords(t.note);
+        play = h('div', { class: 'play-words' },
+          words.length
+            ? h('span', { class: 'played' }, words.map((w) => h('span', { class: 'plain-word' }, w)), h('span', { class: 'muted small' }, ' ' + t.total))
+            : h('span', { class: 'muted' }, '(score entered - ' + t.total + ')'),
+          h('span', { class: 'badge v-manual', title: 'Score entered manually' }, 'Manual'));
+      } else {
+        play = h('span', { class: 'muted' }, t.type === 'exchange' ? 'Exchanged tiles' : 'Passed');
+      }
+      return h('tr', null, h('td', { class: 'muted' }, String(idx + 1)), h('td', null, g.players[t.player] ? g.players[t.player].name : '?'),
+        h('td', null, play), h('td', { class: 'num' }, String(t.total)), h('td', { class: 'num muted' }, String(running[t.player])));
+    });
+    if (Array.isArray(g.endAdjust)) {
+      g.endAdjust.forEach((e, i) => {
+        rows.push(h('tr', { class: 'adj-row' }, h('td', null, ''), h('td', null, g.players[i].name),
+          h('td', { class: 'muted' }, e.rack ? 'Tiles left: ' + e.rack : 'Went out'),
+          h('td', { class: 'num' }, (e.adj > 0 ? '+' : '') + e.adj), h('td', { class: 'num muted' }, String(running[i] + e.adj))));
+      });
+    }
+    return h('div', { class: 'table-wrap' }, h('table', { class: 'log' },
+      h('thead', null, h('tr', null, h('th', null, '#'), h('th', null, 'Player'), h('th', null, 'Play'), h('th', { class: 'num' }, 'Pts'), h('th', { class: 'num' }, 'Total'))),
+      h('tbody', null, rows.reverse())));
+  }
+
+  // ---------------------------------------------------------------- word check view
+  function renderCheck(root) {
+    const result = h('div', { class: 'check-result', 'aria-live': 'polite' });
+    const recentEl = h('div', { class: 'recent' });
+    const input = h('input', { type: 'text', class: 'word-input grow', maxlength: 15, placeholder: 'Enter a word', autocapitalize: 'characters', autocomplete: 'off', spellcheck: 'false', 'aria-label': 'Word to check',
+      onkeydown: (e) => { if (e.key === 'Enter') run(); } });
+
+    function paintRecent() {
+      const recent = Store.recentWords();
+      fill(recentEl, recent.length ? recent.map((word) => {
+        const results = D.localResults(word); // recalculated from the stored lists, nothing cached
+        const c = results ? D.consensus(results, settings) : { verdict: 'unknown' };
+        const eff = D.effectiveValidity(c.verdict, Store.getRuling(word));
+        const cls = eff === true ? 'ok' : eff === false ? 'bad' : 'warn';
+        return h('button', { class: 'chip ' + cls, title: VERDICT_TEXT[c.verdict], onclick: () => { input.value = word; run(); } }, word);
+      }) : h('span', { class: 'muted' }, 'No lookups yet.'));
+    }
+
+    function showResult(r) {
+      const c = D.consensus(r.results, settings);
+      const ruling = Store.getRuling(r.word);
+      const eff = D.effectiveValidity(c.verdict, ruling);
+      const banner = {
+        valid: ['ok', '✔ Valid', verdictTitle(c)],
+        invalid: ['bad', '✖ Invalid', verdictTitle(c)],
+        disputed: ['warn', '⚠ Disputed', 'The sources disagree. Please check an official dictionary and record your ruling below.'],
+        unknown: ['warn', '? Unknown', 'No source could be reached. Check your connection and try again.'],
+      }[c.verdict];
+      fill(result, 
+        h('div', { class: 'verdict ' + banner[0] }, h('span', { class: 'big-word' }, r.word), h('span', null, banner[1])),
+        h('p', { class: 'small' }, banner[2]),
+        h('table', { class: 'log sources' },
+          h('thead', null, h('tr', null, h('th', null, 'Source'), h('th', null, 'Says'), h('th', null, 'Notes'))),
+          h('tbody', null, D.SOURCES.map((s) => {
+            const x = r.results[s.id] || { status: 'unavailable' };
+            const isCounted = c.counted.includes(s.id);
+            return h('tr', { class: isCounted ? '' : 'uncounted' },
+              h('td', null, h('a', { href: s.home, target: '_blank', rel: 'noopener noreferrer' }, s.name)),
+              h('td', null, h('span', { class: 'src-chip s-' + x.status }, STATUS_ICON[x.status] + ' ' + STATUS_TEXT[x.status])),
+              h('td', { class: 'small muted' }, [x.detail || s.note, isCounted ? null : 'not counted'].filter(Boolean).join(' · ')));
+          }))),
+        c.verdict === 'disputed' ? h('div', { class: 'dispute-box' }, rulingControls(r.word, () => { showResult(r); paintRecent(); })) : null,
+        c.verdict !== 'disputed' && typeof ruling === 'boolean' ? h('p', { class: 'small' }, ruling ? 'This word is in your word list. ' : 'You marked this word not valid. ',
+          h('button', { class: 'linkish', onclick: () => { Store.setRuling(r.word, undefined); showResult(r); paintRecent(); } }, ruling ? 'Remove from my word list' : 'Undo')) : null,
+        c.verdict === 'invalid' && ruling === undefined ? h('div', { class: 'row' },
+          h('button', { class: 'btn', onclick: () => { Store.setRuling(r.word, true); showResult(r); paintRecent(); toast(r.word + ' added to your word list'); } }, 'Add to my word list')) : null,
+        h('p', { class: 'small muted' }, 'Counts as ' + (eff === true ? 'valid' : eff === false ? 'not valid' : 'undecided') + ' in your games. Checked ' + fmtDate(r.checkedAt) + '.'),
+        h('div', { class: 'row' }, h('button', { class: 'btn', onclick: () => run(true) }, 'Re-check all sources')));
+      Store.addRecentWord(r.word);
+      paintRecent();
+    }
+
+    function run(force) {
+      const word = S.normalizeWord(input.value);
+      if (word.length < 2) return toast('Enter a word of at least 2 letters');
+      input.value = word;
+      fill(result, h('p', { class: 'muted' }, 'Checking ' + word + ' with ' + D.SOURCES.map((s) => s.name).join(', ') + '…'));
+      D.check(word, settings, { force: !!force }).then(showResult)
+        .catch((e) => fill(result, h('div', { class: 'verdict warn' }, h('span', null, 'Could not check ' + word)), h('p', { class: 'small' }, e.message)));
+    }
+
+    paintRecent();
+    add(root, 
+      h('section', { class: 'card' },
+        h('h2', null, 'Check a word'),
+        h('p', { class: 'muted small' }, 'Checked against ' + D.LISTS.length + ' word lists. If the counted lists disagree, the word is flagged as disputed.'),
+        h('div', { class: 'row' }, input, h('button', { class: 'btn primary', onclick: () => run() }, 'Check')),
+        result),
+      h('section', { class: 'card' }, h('h2', null, 'Recent lookups'), recentEl));
+    setTimeout(() => input.focus(), 0);
+  }
+  // ---------------------------------------------------------------- history view
+  function computeStats(list) {
+    const byName = new Map();
+    let bestWord = null;
+    let bestTurn = null;
+    let bestGame = null;
+    for (const g of list) {
+      const totals = S.playerTotals(g);
+      const win = S.winners(g);
+      g.players.forEach((p, i) => {
+        const s = byName.get(p.name) || { name: p.name, played: 0, wins: 0, total: 0, best: -Infinity };
+        s.played += 1;
+        if (win.includes(i) && g.players.length > 1) s.wins += 1;
+        s.total += totals[i];
+        s.best = Math.max(s.best, totals[i]);
+        byName.set(p.name, s);
+        if (!bestGame || totals[i] > bestGame.score) bestGame = { name: p.name, score: totals[i], game: g };
+      });
+      for (const t of g.turns) {
+        const name = g.players[t.player] ? g.players[t.player].name : '?';
+        if (!bestTurn || t.total > bestTurn.score) bestTurn = { name, score: t.total, game: g };
+        if (t.type === 'play') for (const w of t.words || []) if (!bestWord || w.score > bestWord.score) bestWord = { name, word: w.word, score: w.score, game: g };
+      }
+    }
+    return { players: Array.from(byName.values()).sort((a, b) => b.wins - a.wins || b.total / b.played - a.total / a.played), bestWord, bestTurn, bestGame };
+  }
+
+  function renderHistory(root) {
+    if (historyDetailId) {
+      const g = games.find((x) => x.id === historyDetailId);
+      if (g) return renderGameDetail(root, g);
+      historyDetailId = null;
+    }
+    const finished = games.filter((g) => g.status === 'finished');
+    const st = computeStats(finished);
+    const sorted = games.slice().sort((a, b) => (b.finishedAt || b.createdAt) - (a.finishedAt || a.createdAt));
+
+    add(root, 
+      h('section', { class: 'card' },
+        h('h2', null, 'Statistics'),
+        finished.length ? [
+          h('div', { class: 'stat-grid' },
+            stat('Games finished', finished.length),
+            st.bestWord && stat('Best word', st.bestWord.word + ' · ' + st.bestWord.score, st.bestWord.name),
+            st.bestTurn && stat('Best turn', st.bestTurn.score + ' pts', st.bestTurn.name),
+            st.bestGame && stat('Best game', st.bestGame.score + ' pts', st.bestGame.name)),
+          h('div', { class: 'table-wrap' }, h('table', { class: 'log' },
+            h('thead', null, h('tr', null, h('th', null, 'Player'), h('th', { class: 'num' }, 'Games'), h('th', { class: 'num' }, 'Wins'), h('th', { class: 'num' }, 'Avg'), h('th', { class: 'num' }, 'Best'))),
+            h('tbody', null, st.players.map((p) => h('tr', null, h('td', null, p.name), h('td', { class: 'num' }, String(p.played)), h('td', { class: 'num' }, String(p.wins)),
+              h('td', { class: 'num' }, String(Math.round(p.total / p.played))), h('td', { class: 'num' }, String(p.best))))))),
+        ] : h('p', { class: 'muted' }, 'Finish a game to see statistics.')),
+      h('section', { class: 'card' },
+        h('div', { class: 'row between wrap' }, h('h2', null, 'All games'),
+          h('div', { class: 'row' },
+            h('button', { class: 'btn', onclick: exportAll, disabled: !games.length }, 'Export'),
+            h('label', { class: 'btn' }, 'Import', h('input', { type: 'file', accept: 'application/json,.json', class: 'hidden', onchange: importFile })))),
+        sorted.length ? h('div', { class: 'game-list' }, sorted.map(gameCard)) : h('p', { class: 'muted' }, 'No games yet.')),
+    );
+  }
+
+  function stat(label, value, sub) {
+    return h('div', { class: 'stat' }, h('div', { class: 'muted small' }, label), h('div', { class: 'stat-val' }, String(value)), sub ? h('div', { class: 'small' }, sub) : null);
+  }
+
+  function gameCard(g) {
+    const totals = S.playerTotals(g);
+    const win = g.status === 'finished' ? S.winners(g) : [];
+    return h('button', { class: 'game-card', onclick: () => { historyDetailId = g.id; render(); } },
+      h('div', { class: 'row between' },
+        h('span', { class: 'muted small' }, fmtDate(g.finishedAt || g.createdAt)),
+        h('span', { class: 'badge ' + (g.status === 'finished' ? 'done' : 'live') }, g.status === 'finished' ? 'Finished' : 'In progress')),
+      h('div', { class: 'card-players' }, g.players.map((p, i) => h('span', { class: 'cp' + (win.includes(i) ? ' winner' : '') },
+        win.includes(i) ? '🏆 ' : '', p.name, ' ', h('strong', null, String(totals[i]))))),
+      h('div', { class: 'muted small' }, g.turns.length + ' turns'));
+  }
+
+  function renderGameDetail(root, g) {
+    const totals = S.playerTotals(g);
+    const win = g.status === 'finished' ? S.winners(g) : [];
+    const perPlayer = g.players.map((p, i) => {
+      const turns = g.turns.filter((t) => t.player === i);
+      const words = turns.filter((t) => t.type === 'play').flatMap((t) => t.words || []);
+      const best = words.reduce((a, w) => (!a || w.score > a.score ? w : a), null);
+      return { turns: turns.length, avg: turns.length ? (turns.reduce((a, t) => a + t.total, 0) / turns.length).toFixed(1) : '0',
+        bingos: turns.filter((t) => t.bingo).length, best };
+    });
+    add(root, 
+      h('section', { class: 'card' },
+        h('div', { class: 'row between wrap' },
+          h('button', { class: 'btn', onclick: () => { historyDetailId = null; render(); } }, '← All games'),
+          h('div', { class: 'row' },
+            g.status === 'active' && h('button', { class: 'btn primary', onclick: () => { activeId = g.id; draft = newDraft(); save(); historyDetailId = null; go('game'); } }, 'Resume'),
+            h('button', { class: 'btn danger', onclick: () => deleteGame(g.id) }, 'Delete'))),
+        h('h2', null, g.players.map((p) => p.name).join(' vs ')),
+        h('p', { class: 'muted small' }, 'Started ' + fmtDate(g.createdAt),
+          g.finishedAt ? ' · Finished ' + fmtDate(g.finishedAt) + ' · ' + fmtDuration(g.finishedAt - g.createdAt) : ' · In progress'),
+        h('div', { class: 'scoreboard' }, g.players.map((p, i) => h('div', { class: 'player' + (win.includes(i) ? ' current' : '') },
+          h('div', { class: 'pname' }, win.includes(i) ? '🏆 ' : '', p.name),
+          h('div', { class: 'pscore' }, String(totals[i])),
+          h('div', { class: 'muted small' }, perPlayer[i].turns + ' turns · avg ' + perPlayer[i].avg + (perPlayer[i].bingos ? ' · ' + perPlayer[i].bingos + ' bingo' + (perPlayer[i].bingos > 1 ? 's' : '') : '')),
+          perPlayer[i].best && h('div', { class: 'small' }, 'Best word: ' + perPlayer[i].best.word + ' (' + perPlayer[i].best.score + ')'))))),
+      h('section', { class: 'card' }, h('h2', null, 'Turns'), g.turns.length ? turnTable(g) : h('p', { class: 'muted' }, 'No turns.')));
+  }
+
+  function exportAll() {
+    const rulings = Store.allRulings();
+    const blob = new Blob([JSON.stringify({ app: 'scrabble-scorekeeper', version: 2, exportedAt: new Date().toISOString(), games, rulings }, null, 2)], { type: 'application/json' });
+    const a = h('a', { href: URL.createObjectURL(blob), download: 'scrabble-games-' + new Date().toISOString().slice(0, 10) + '.json' });
+    document.add(body, a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+  }
+
+  // Imported data is untrusted: rebuild every object with known fields and coerced types.
+  function sanitizeGame(raw) {
+    if (!raw || typeof raw !== 'object' || !Array.isArray(raw.players) || !Array.isArray(raw.turns)) return null;
+    const players = raw.players.slice(0, 4).map((p, i) => ({ name: String((p && p.name) || 'Player ' + (i + 1)).slice(0, 30) }));
+    if (!players.length) return null;
+    const num = (v) => (Number.isFinite(Number(v)) ? Number(v) : 0);
+    const word = (w) => ({ word: S.normalizeWord(w && w.word), score: num(w && w.score) });
+    const turns = raw.turns.slice(0, 1000).map((t) => slimTurn({
+      type: ['play', 'void', 'score', 'pass', 'exchange'].includes(t && t.type) ? t.type : 'score',
+      player: Math.min(Math.max(0, Math.floor(num(t && t.player))), players.length - 1),
+      words: Array.isArray(t && t.words) ? t.words.slice(0, 20).map(word) : [],
+      bingo: !!(t && t.bingo), total: num(t && t.total), note: t && t.note ? String(t.note).slice(0, 100) : undefined,
+    }));
+    return {
+      id: typeof raw.id === 'string' && raw.id.length < 80 ? raw.id : uid(),
+      createdAt: num(raw.createdAt) || Date.now(), finishedAt: num(raw.finishedAt) || null,
+      status: raw.status === 'active' ? 'active' : 'finished', players, turns,
+      endAdjust: Array.isArray(raw.endAdjust) ? raw.endAdjust.slice(0, players.length).map((e) => ({ rack: S.normalizeRack(e && e.rack), adj: num(e && e.adj) })) : null,
+    };
+  }
+
+  function importFile(e) {
+    const file = e.target.files && e.target.files[0];
+    e.target.value = '';
+    if (!file) return;
+    if (file.size > 10 * 1024 * 1024) return toast('File too large', 'error');
+    file.text().then((text) => {
+      const data = JSON.parse(text);
+      const list = Array.isArray(data) ? data : data && Array.isArray(data.games) ? data.games : null;
+      if (!list) throw new Error('No games found in file');
+      const ids = new Set(games.map((g) => g.id));
+      let added = 0;
+      for (const raw of list) {
+        const g = sanitizeGame(raw);
+        if (g && !ids.has(g.id)) { games.push(g); ids.add(g.id); added += 1; }
+      }
+      if (data && data.rulings && typeof data.rulings === 'object') {
+        for (const [w, v] of Object.entries(data.rulings)) {
+          const nw = S.normalizeWord(w);
+          if (nw.length >= 2 && typeof v === 'boolean' && Store.getRuling(nw) === undefined) Store.setRuling(nw, v);
+        }
+      }
+      save();
+      toast('Imported ' + added + ' game' + (added === 1 ? '' : 's'));
+      render();
+    }).catch((err) => toast('Import failed: ' + err.message, 'error'));
+  }
+
+  // ---------------------------------------------------------------- my word list
+  function myWordsCard() {
+    const card = h('section', { class: 'card' });
+    const input = h('input', { type: 'text', class: 'word-input grow', maxlength: 15, placeholder: 'Add a word', autocapitalize: 'characters', autocomplete: 'off', spellcheck: 'false', 'aria-label': 'Word to add to my word list',
+      onkeydown: (e) => { if (e.key === 'Enter') addWord(); } });
+    function addWord() {
+      const word = S.normalizeWord(input.value);
+      if (word.length < 2) return toast('Enter a word of at least 2 letters');
+      Store.setRuling(word, true);
+      input.value = '';
+      paint();
+      input.focus();
+    }
+    function list(value, empty) {
+      const words = Object.entries(Store.allRulings()).filter(([, v]) => v === value).map(([w]) => w).sort();
+      if (!words.length) return h('p', { class: 'muted small' }, empty);
+      return h('div', { class: 'recent' }, words.map((w) => h('span', { class: 'chip ' + (value ? 'ok' : 'bad') }, w, ' ',
+        h('button', { class: 'chip-x', title: 'Remove ' + w, 'aria-label': 'Remove ' + w, onclick: () => { Store.setRuling(w, undefined); paint(); } }, '✕'))));
+    }
+    function paint() {
+      fill(card,
+        h('h2', null, 'My word list'),
+        h('p', { class: 'muted small' }, 'Words you accept even though the word lists disagree or don\'t have them. They count as valid in every game.'),
+        h('div', { class: 'row' }, input, h('button', { class: 'btn', onclick: addWord }, 'Add')),
+        list(true, 'No words yet.'),
+        h('h3', null, 'Words you marked not valid'),
+        list(false, 'None.'));
+    }
+    paint();
+    return card;
+  }
+
+  // ---------------------------------------------------------------- settings view
+  function renderSettings(root) {
+    const listsEl = h('div');
+    function paintLists(msg) {
+      const info = D.listsInfo();
+      const meta = info.meta || {};
+      const when = meta.downloadedAt ? fmtDate(meta.downloadedAt) : null;
+      const download = (redownload) => {
+        paintLists('Downloading ' + D.LISTS.length + ' lists (about 13 MB, once)…');
+        D.ensureLists({ redownload, onProgress: (d, n) => paintLists('Downloaded ' + d + ' of ' + n + ' lists…') }).then(() => {
+          const m = D.listsInfo().meta || {};
+          const failed = Object.keys(m.failed || {}).length;
+          paintLists((failed ? failed + ' list(s) failed — see the table. ' : 'Done. ') +
+            (m.memoryOnly ? 'Kept for this visit only (' + m.memoryOnly + '); they will be downloaded again next visit.' : ''));
+        }).catch((e) => paintLists('Download failed: ' + e.message));
+      };
+      const counted = D.countedIds(settings);
+      fill(listsEl,
+        h('div', { class: 'table-wrap' }, h('table', { class: 'log sources' },
+          h('thead', null, h('tr', null, h('th', null, 'Counts'), h('th', null, 'Source'), h('th', { class: 'num' }, 'Words'), h('th', null, 'Notes'))),
+          h('tbody', null, D.SOURCES.map((s) => h('tr', null,
+            h('td', null, h('input', { type: 'checkbox', checked: counted.includes(s.id), 'aria-label': 'Count ' + s.name + ' toward the verdict',
+              onchange: (e) => {
+                const set = new Set(D.countedIds(settings));
+                if (e.target.checked) set.add(s.id); else set.delete(s.id);
+                if (!set.size) { e.target.checked = true; return toast('At least one source must count'); }
+                settings.verdictSources = set.size === D.ALL_IDS.length ? null : D.ALL_IDS.filter((id) => set.has(id));
+                Store.saveSettings(settings);
+              } })),
+            h('td', null, h('a', { href: s.home, target: '_blank', rel: 'noopener noreferrer' }, s.name)),
+            h('td', { class: 'num small' }, s.kind === 'list' ? (meta.counts && meta.counts[s.id] ? meta.counts[s.id].toLocaleString()
+              : meta.failed && meta.failed[s.id] ? '⚠ failed' : '—') : 'online'),
+            h('td', { class: 'small muted' }, meta.failed && meta.failed[s.id] ? '⚠ ' + meta.failed[s.id] : s.note)))))),
+        h('p', { class: 'small' }, info.stored
+          ? 'Word lists saved in this browser: ' + (info.uniqueWords || 0).toLocaleString() + ' unique words' + (when ? ', downloaded ' + when : '') + '.'
+          : info.inMemory ? 'Loaded for this visit only (not saved).' : 'Not downloaded yet. They download automatically on first use.'),
+        msg ? h('p', { class: 'small muted' }, msg) : null,
+        h('div', { class: 'row wrap' },
+          h('button', { class: 'btn', onclick: () => download(info.stored || info.inMemory) }, info.stored ? 'Download again' : 'Download now'),
+          info.stored && h('button', { class: 'btn danger', onclick: () => { D.removeLists(); paintLists('Removed.'); } }, 'Remove lists')));
+    }
+    paintLists();
+
+    /* WORDNIK
+    const keyInput = h('input', { type: 'password', class: 'grow', autocomplete: 'off', spellcheck: 'false', placeholder: 'Wordnik API key', value: settings.wordnikKey || '', 'aria-label': 'Wordnik API key' });
+    const keyOut = h('div', { class: 'small' });
+    */
+    const usage = Store.usage();
+    const kb = (n) => Math.ceil((n || 0) / 1024) + 'K chars';
+
+    add(root, 
+      h('section', { class: 'card' },
+        h('h2', null, 'Word sources'),
+        h('p', { class: 'muted small' }, 'Every word is checked against all sources, and you always see what each one says. When the counted sources disagree, the word is flagged as disputed so you can check an official dictionary.'),
+        h('p', { class: 'muted small' }, 'Word lists are the latest editions from ',
+          h('a', { href: D.REPO, target: '_blank', rel: 'noopener noreferrer' }, 'kamilmielnik/scrabble-dictionaries'),
+          ' (pinned to commit ' + D.COMMIT.slice(0, 7) + '; every file is size-checked and verified with SHA-256 before use), downloaded once and stored together in this browser (works offline). ' +
+          'Untick a source to keep showing its answer without counting it toward Valid / Invalid / Disputed.'),
+        listsEl,
+        /* WORDNIK
+        h('h3', null, 'Wordnik'),
+        h('p', { class: 'muted small' }, 'Needs a free personal API key from ',
+          h('a', { href: 'https://developer.wordnik.com/', target: '_blank', rel: 'noopener noreferrer' }, 'developer.wordnik.com'),
+          '. The key is stored only in this browser and sent only to api.wordnik.com. Without a key, Wordnik shows as "not set up".'),
+        h('div', { class: 'row' }, keyInput,
+          h('button', { class: 'btn primary', onclick: () => {
+            settings.wordnikKey = keyInput.value.trim();
+            Store.saveSettings(settings);
+            keyOut.textContent = settings.wordnikKey ? 'Saved.' : 'Key removed.';
+            keyOut.className = 'small';
+          } }, 'Save'),
+          h('button', { class: 'btn', onclick: () => {
+            keyOut.textContent = 'Testing…';
+            keyOut.className = 'small muted';
+            D.testWordnik(keyInput.value.trim()).then((m) => { keyOut.textContent = '✔ ' + m; keyOut.className = 'small ok-text'; })
+              .catch((e) => { keyOut.textContent = '✖ ' + e.message; keyOut.className = 'small bad-text'; });
+          } }, 'Test')),
+        keyOut,
+        */
+        h('label', { class: 'check' }, h('input', { type: 'checkbox', checked: settings.autoCheck, onchange: (e) => { settings.autoCheck = e.target.checked; Store.saveSettings(settings); } }),
+          ' Check words as soon as they are added (words are always checked before a turn is submitted)')),
+      myWordsCard(),
+      h('section', { class: 'card' },
+        h('h2', null, 'Data'),
+        h('p', { class: 'muted small' }, 'Everything is stored only in this browser (localStorage): games ' + kb(usage.games) + ', word lists ' + kb((usage.listWords || 0) + (usage.listMasks || 0)) +
+          ', recent lookups ' + kb(usage.recent) + ', ' + Store.countRulings() + ' word ruling(s). Use Export in History to back up or move to another device.'),
+        h('div', { class: 'row wrap' },
+          h('button', { class: 'btn', onclick: () => { Store.clearRecentWords(); toast('Recent lookups cleared'); render(); } }, 'Clear recent lookups'),
+          h('button', { class: 'btn', onclick: () => { if (confirm('Forget all your word rulings?')) { Store.clearRulings(); toast('Rulings cleared'); render(); } } }, 'Clear word rulings'),
+          h('button', { class: 'btn danger', onclick: () => {
+            if (!confirm('Delete ALL games and history from this browser? Export first if you want a backup.')) return;
+            games = []; activeId = null; save(); toast('All games deleted'); render();
+          } }, 'Delete all games'))),
+      h('section', { class: 'card' },
+        h('h2', null, 'About'),
+        h('p', { class: 'small muted' }, 'Unofficial score keeper. SCRABBLE® is a trademark of Hasbro, Inc. in the US and Canada and of Mattel elsewhere; this app is not affiliated with them or with any of the word sources. Word sources can be incomplete or use different dictionaries — for tournament play, use the official dictionary.')));
+  }
+
+  // ---------------------------------------------------------------- boot
+  if (document.documentElement.classList.contains('framed')) return; // see frame-guard.js: never run inside a frame
+  document.querySelectorAll('.tabs button').forEach((b) => b.addEventListener('click', () => go(b.dataset.view)));
+  const initial = location.hash.slice(1);
+  view = VIEWS[initial] ? initial : 'game';
+  render();
+  // Load (or download once) the word lists in the background so the first check is fast.
+  setTimeout(() => { D.ensureLists().then(softRefresh, (e) => console.warn('Word lists not available:', e.message)); }, 500);
+})();

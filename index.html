@@ -1,0 +1,37 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <!-- WORDNIK: when re-enabled, add https://api.wordnik.com to connect-src below. -->
+  <meta http-equiv="Content-Security-Policy"
+        content="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src https://raw.githubusercontent.com; object-src 'none'; base-uri 'none'; form-action 'none'">
+  <meta name="referrer" content="no-referrer">
+  <meta name="description" content="Score keeper and word checker for Scrabble players. Runs entirely in your browser.">
+  <meta name="theme-color" content="#1f5f4a">
+  <title>Scrabble Score Keeper</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='5' fill='%23f1d9a7'/%3E%3Ctext x='15' y='24' font-size='20' font-family='Arial' font-weight='bold' text-anchor='middle' fill='%23333'%3ES%3C/text%3E%3C/svg%3E">
+  <script src="js/frame-guard.js?v=0.1"></script>
+  <link rel="stylesheet" href="css/styles.css?v=0.1">
+</head>
+<body>
+  <header class="app-header">
+    <h1>Score Keeper <span class="sub">for Scrabble players</span></h1>
+    <nav class="tabs" aria-label="Main">
+      <button data-view="game">Game</button>
+      <button data-view="check">Check word</button>
+      <button data-view="history">History</button>
+      <button data-view="settings">Settings</button>
+    </nav>
+  </header>
+  <main id="view"></main>
+  <div id="toast" class="toast" role="status" aria-live="polite"></div>
+  <noscript><p class="card">This app needs JavaScript enabled.</p></noscript>
+  <script src="js/scoring.js?v=0.1"></script>
+  <script src="js/gamecodec.js?v=0.1"></script>
+  <script src="js/storage.js?v=0.1"></script>
+  <script src="js/wordlist.js?v=0.1"></script>
+  <script src="js/dictionary.js?v=0.1"></script>
+  <script src="js/app.js?v=0.1"></script>
+</body>
+</html>
