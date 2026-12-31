@@ -1247,6 +1247,13 @@
     return card;
   }
 
+  /** App version = the ?v= number on index.html's links (see README "Hosting"); every link has the same one. */
+  const APP_VERSION = (() => {
+    const el = document.querySelector('link[href*="css/styles.css"]') || document.querySelector('script[src*="js/app.js"]');
+    const m = el && /[?&]v=([^&]+)/.exec(el.getAttribute('href') || el.getAttribute('src'));
+    return m ? decodeURIComponent(m[1]) : 'unknown';
+  })();
+
   // ---------------------------------------------------------------- installable app
   let installPrompt = null; // Chromium's beforeinstallprompt event, kept until the user clicks Install
   let storagePersisted = null; // true / false once the browser has answered
@@ -1448,6 +1455,7 @@
           } }, 'Delete all games'))),
       h('section', { class: 'card' },
         h('h2', null, 'About'),
+        h('p', { class: 'small' }, h('strong', null, 'Version ' + APP_VERSION)),
         h('p', { class: 'small muted' }, 'Unofficial score keeper. SCRABBLE® is a trademark of Hasbro, Inc. in the US and Canada and of Mattel elsewhere; this app is not affiliated with them or with any of the word sources. Word sources can be incomplete or use different dictionaries — for tournament play, use the official dictionary.')));
   }
 

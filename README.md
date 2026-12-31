@@ -70,7 +70,8 @@ python3 -m http.server 8000 --bind 127.0.0.1
 2. **Settings → Pages → Deploy from a branch**, choose your branch and `/ (root)`.
 3. The app is served at `https://<user>.github.io/<repo>/`.
 
-When you publish a change, bump the `?v=` number on every link in `index.html` (e.g. `?v=0.6` → `?v=0.7`).
+When you publish a change, bump the `?v=` number on every link in `index.html` (e.g. `?v=0.6` → `?v=0.7`). That
+number is also the app version shown in **Settings → About**.
 Installed apps and returning visitors pick up the new version the next time they open the app online; without the
 bump they could keep old styles or scripts.
 

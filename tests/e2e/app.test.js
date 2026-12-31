@@ -85,7 +85,8 @@ const ALL9 = (ok) => ['CSW24', 'NWL23', 'WOW24', 'NSWL23', 'OSPD5', 'ENABLE', 'W
   }
   // About is just the disclaimer again; the rules live in their own tab
   const about = $$('section.card').find((s) => s.querySelector('h2').textContent === 'About');
-  assert.ok(/^AboutUnofficial score keeper\./.test(about.textContent), 'About unchanged: ' + about.textContent.slice(0, 60));
+  const version = /\?v=([^"&]+)/.exec(html)[1]; // the release number on index.html's links
+  assert.ok(about.textContent.startsWith('AboutVersion ' + version + 'Unofficial score keeper.'), 'About shows the version: ' + about.textContent.slice(0, 60));
   assert.equal(about.querySelectorAll('a, ul').length, 0, 'no rules or links in About');
   w.location.hash = 'rules'; await sleep(20);
   assert.equal($('.tabs button.active').textContent, 'Rules');
