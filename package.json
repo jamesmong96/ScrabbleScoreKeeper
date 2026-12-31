@@ -1,0 +1,17 @@
+{
+  "name": "scrabble-score-keeper",
+  "private": true,
+  "description": "Score keeper and word checker for Scrabble players. The app itself has no dependencies; jsdom is only used by the tests.",
+  "license": "SEE LICENSE IN LICENSE",
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "test": "node --test tests/*.test.js tests/e2e/*.test.js",
+    "test:unit": "node --test tests/*.test.js",
+    "test:e2e": "node --test tests/e2e/*.test.js"
+  },
+  "devDependencies": {
+    "jsdom": "^24.1.3"
+  }
+}

@@ -28,7 +28,7 @@ test('turn strings', () => {
   assert.equal(C.encodeTurn(game.turns[6]), '0!QZXV32');
 });
 
-test('game round-trip survives JSON', () => {
+test('game round-trip survives JSON (play totals are not stored, so this also checks they are recalculated)', () => {
   const stored = JSON.parse(JSON.stringify(C.encodeGame(game)));
   assert.ok(C.isCompact(stored));
   assert.deepEqual(C.decodeGame(stored), game);
@@ -37,11 +37,6 @@ test('game round-trip survives JSON', () => {
 test('active game, no turns, no end adjustments', () => {
   const g = { id: 'x', createdAt: 5, finishedAt: null, status: 'active', players: [{ name: 'Solo' }], turns: [], endAdjust: null };
   assert.deepEqual(C.decodeGame(JSON.parse(JSON.stringify(C.encodeGame(g)))), g);
-});
-
-test('play totals are recalculated from the words', () => {
-  assert.equal(C.decodeTurn('2CAT5,AT2*').total, 57);
-  assert.equal(C.decodeTurn('2CAT5,AT2*').player, 2);
 });
 
 test('compact is much smaller than readable JSON', () => {

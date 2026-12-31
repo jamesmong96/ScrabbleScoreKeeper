@@ -37,11 +37,18 @@ All data stays in your browser's `localStorage` — there is no server, proxy, o
   - **Enter score** directly, optionally noting the words played (shown in uppercase with a grey **Manual** tag).
   - **Pass / exchange** (0 points).
 - Undo the last turn, pause and resume games, and finish a game with end-of-game rack adjustments.
+- The turn you're entering is saved as you type, so a refresh or closing the app doesn't lose it.
+- **Reopen** a finished game from History if it was finished by mistake (its end-of-game adjustments are removed;
+  enter them again when you finish).
 - **History** of every game: date, duration, players, final scores, winner, every turn and word, each tagged
   **Valid**, **Invalid** or **My Word List**. Disputed words keep a **Disputed** tag next to the final decision.
   While a game is in progress you can still decide a disputed word from the turn table; marking it **Invalid**
-  makes the whole play score 0 (official rule), adding it to your word list restores the score.
+  makes the whole play score 0 (official rule), adding it to your word list restores the score. Scores of every game
+  in progress follow your decisions wherever you make them (turn table, Check word, Settings → My word list,
+  clearing decisions, import, or changing which lists count). Single letters never count as words.
   When a game finishes, every word's tag is frozen with the game and can no longer be changed.
+- Open in several tabs (or the installed app next to a browser tab): each window picks up changes made in the others
+  instead of overwriting them.
   Statistics: wins, average and best scores per player, best word, best turn.
 - **Export / import** games and your word list as JSON.
 - **Light and dark themes**: quick toggle in the header, or **Settings → Appearance** (System / Light / Dark).
@@ -63,8 +70,27 @@ python3 -m http.server 8000 --bind 127.0.0.1
 2. **Settings → Pages → Deploy from a branch**, choose your branch and `/ (root)`.
 3. The app is served at `https://<user>.github.io/<repo>/`.
 
-When you publish a change, bump the `?v=` number on the CSS/JS links in `index.html` (e.g. `?v=0.1` → `?v=0.2`).
-GitHub Pages lets browsers cache files for ~10 minutes, and without the bump visitors can get new HTML with old styles or scripts.
+When you publish a change, bump the `?v=` number on every link in `index.html` (e.g. `?v=0.6` → `?v=0.7`).
+Installed apps and returning visitors pick up the new version the next time they open the app online; without the
+bump they could keep old styles or scripts.
+
+## Installing as an app
+
+The app is a Progressive Web App: it can be installed and then opens full screen and works offline.
+
+- **Android (Chrome):** the install prompt, or **⋮ → Install app** (also **Settings → Install app** in the app).
+- **iPhone / iPad (Safari):** **Share → Add to Home Screen**.
+- **Desktop Chrome / Edge:** the install icon in the address bar, or **Settings → Install app**.
+
+**iPhone/iPad:** the installed app has its own storage, separate from Safari. Use **History → Export** in Safari,
+then **Import** in the installed app. Installed apps are also exempt from Safari deleting website data after 7 days
+without a visit, so installing is the safest place to keep your history.
+
+How it works: `manifest.webmanifest` (name, icons, colours) and `sw.js`, a service worker that saves the app's own
+files. The page is fetched from the network first (3 s timeout, then the saved copy), scripts/styles/icons are
+served from the saved copy by their `?v=` URL, and old versions are deleted. Word-list downloads are not touched;
+they already live in localStorage. The app also asks the browser to keep its data (`navigator.storage.persist()`).
+Icons are in `icons/`.
 
 ## Security
 
@@ -118,6 +144,7 @@ stored only in your browser. -->
 |---|---|
 | `sk.games.v1` | All games in a compact form: players, and per turn only the words and scores, e.g. `0QUIXOTIC26,QZXV32;1#30;0-` (~0.5K chars per game) |
 | `sk.activeGame.v1` | ID of the game currently open |
+| `sk.drafts.v1` | The turn being entered, per game in progress (cleared when the turn is submitted) |
 | `sk.settings.v1` | Auto-check, which lists count, last player names |
 | `sk.listWords.v1` | All 7 lists merged: 285,051 unique words, front-coded (~0.91M chars) |
 | `sk.listMasks.v1` | One char per word: bitmask of which lists contain it (~0.29M chars) |
@@ -130,8 +157,9 @@ need ~4.2M characters). Clearing your browser's site data deletes everything —
 
 ## Development
 
-Plain HTML/CSS/JavaScript, no dependencies or build step.
+Plain HTML/CSS/JavaScript, no dependencies or build step. (`package.json` only exists for the tests.)
 
+- `manifest.webmanifest`, `sw.js`, `icons/` — installable app and offline support
 - `js/frame-guard.js` — refuses to run inside a frame
 - `js/theme.js` — applies the light/dark theme before the page is drawn
 - `css/styles.css` — all colours are variables in section 1 (one set per theme)
@@ -142,8 +170,24 @@ Plain HTML/CSS/JavaScript, no dependencies or build step.
 - `js/dictionary.js` — pinned, verified list downloads and the consensus logic
 - `js/app.js` — UI
 
-Unit tests (Node 18+): `node --test tests/` — `tests/official-rules.test.js` reproduces the worked examples from
-the official rules below.
+### Tests
+
+```bash
+npm install     # once: jsdom, used only by the end-to-end tests
+npm test        # everything (~10 s); or: npm run test:unit / npm run test:e2e
+```
+
+- `tests/*.test.js` — unit tests: scoring, the saved-game format, word-list storage, the worked examples from the
+  official rules (`official-rules.test.js`), and release checks (`release.test.js`: every link in `index.html` has
+  the same `?v=`, linked files and manifest icons exist, the security policy is intact).
+- `tests/e2e/*.test.js` — the whole app driven in jsdom: games, word checks and disputed words, rescoring, frozen
+  finished games, themes, the Rules tab, failed/tampered/oversized list downloads, the frame guard, export/import
+  (including hostile files), the saved turn in progress and reopening finished games.
+- The word lists are not in the repo: the tests download them once from the pinned commit, verify them against the
+  hashes in `js/dictionary.js`, and keep them in `tests/.cache/` (git-ignored). Tests that are not about downloading
+  start from lists already built once by the app (`bootWithLists()` in `tests/e2e/helpers.js`), which keeps the suite fast.
+
+GitHub Actions (`.github/workflows/test.yml`) runs `npm test` on every push to `main` and on pull requests.
 
 ## Scoring rules
 

@@ -5,6 +5,7 @@
   const KEYS = {
     games: 'sk.games.v1',
     active: 'sk.activeGame.v1',
+    drafts: 'sk.drafts.v1',
     settings: 'sk.settings.v1',
     recent: 'sk.recent.v1',
     rulings: 'sk.rulings.v1',
@@ -68,6 +69,16 @@
     saveGames(games) { return write(KEYS.games, games.map(root.GameCodec.encodeGame)); },
 
     loadActiveId() { return read(KEYS.active, null); },
+
+    // ---- the turn being entered, per game in progress: { gameId: { turnNo, draft } }
+    loadDrafts() {
+      const d = read(KEYS.drafts, {});
+      return d && typeof d === 'object' && !Array.isArray(d) ? d : {};
+    },
+    saveDrafts(map) {
+      if (Object.keys(map).length) write(KEYS.drafts, map, true);
+      else remove(KEYS.drafts);
+    },
     saveActiveId(id) { return write(KEYS.active, id); },
 
     // ---- words looked up on the Check word page, newest first (results are recalculated when shown)

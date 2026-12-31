@@ -71,12 +71,9 @@ test('Rules tab example: QUIZ, Q on triple letter, Z on double word = (30 + 1 + 
   assert.equal(S.scoreTiles(tiles('QUIZ', { 0: 'TL', 3: 'DW' })), 84);
 });
 
-test('a double word and a triple word in one word = 6x', () => {
-  assert.equal(S.scoreTiles(tiles('CAT', { 0: 'DW', 2: 'TW' })), 5 * 6);
-});
-
-test('two double word squares = 4x the word', () => {
+test('word premiums in one word multiply: double + double = 4x, double + triple = 6x', () => {
   assert.equal(S.scoreTiles(tiles('CAT', { 0: 'DW', 2: 'DW' })), 5 * 4);
+  assert.equal(S.scoreTiles(tiles('CAT', { 0: 'DW', 2: 'TW' })), 5 * 6);
 });
 
 test('blanks: 0 on a letter premium, but the word premium still applies', () => {

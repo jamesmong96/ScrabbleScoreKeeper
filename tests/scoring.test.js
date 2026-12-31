@@ -1,4 +1,5 @@
-// Run with: node --test tests/
+// Scoring helpers not covered by official-rules.test.js (which checks premiums, blanks and bingo with the
+// rulebooks' own examples). Run with: npm test
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const S = require('../js/scoring.js');
@@ -11,35 +12,10 @@ test('normalizeWord strips non-letters and uppercases', () => {
   assert.equal(S.normalizeWord(null), '');
 });
 
-test('plain word score', () => {
-  assert.equal(S.scoreTiles(tiles('CAT')), 5);
-  assert.equal(S.scoreTiles(tiles('QUIZ')), 22);
-});
-
-test('letter premiums', () => {
-  assert.equal(S.scoreTiles(tiles('CAT', { 0: { prem: 'DL' } })), 8);
-  assert.equal(S.scoreTiles(tiles('CAT', { 0: { prem: 'TL' } })), 11);
-});
-
-test('word premiums multiply after letter premiums and stack', () => {
-  assert.equal(S.scoreTiles(tiles('CAT', { 0: { prem: 'TL' }, 2: { prem: 'DW' } })), 22);
-  assert.equal(S.scoreTiles(tiles('CAT', { 0: { prem: 'DW' }, 2: { prem: 'TW' } })), 30);
-});
-
-test('blank tiles score 0 but still get word multipliers for other letters', () => {
-  assert.equal(S.scoreTiles(tiles('QI', { 0: { blank: true, prem: 'TL' } })), 1);
-  assert.equal(S.scoreTiles(tiles('QI', { 0: { blank: true, prem: 'DW' } })), 2);
-});
-
 test('tilesFromWord keeps markings when editing', () => {
   const t = tiles('CAT', { 0: { prem: 'DL' }, 1: { blank: true } });
   const t2 = S.tilesFromWord('CATS', t);
   assert.deepEqual(t2.map((x) => [x.ch, x.prem, x.blank]), [['C', 'DL', false], ['A', '', true], ['T', '', false], ['S', '', false]]);
-});
-
-test('turn score with bingo', () => {
-  assert.equal(S.scoreTurn([{ score: 10 }, { score: 5 }], false), 15);
-  assert.equal(S.scoreTurn([{ score: 10 }], true), 60);
 });
 
 test('end game adjustments: one player went out', () => {

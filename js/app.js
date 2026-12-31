@@ -33,7 +33,8 @@
 
   /** Label with a long form for wide screens and a short form for phones (css: .lbl-long / .lbl-short). */
   function lbl(long, short) {
-    return [h('span', { class: 'lbl-long' }, long), h('span', { class: 'lbl-short', 'aria-hidden': 'true' }, short)];
+    // the hidden one (display:none) is ignored for the accessible name, so the name always matches what is shown
+    return [h('span', { class: 'lbl-long' }, long), h('span', { class: 'lbl-short' }, short)];
   }
 
   /** A link to another site: opens in a new tab, never leaks the opener/referrer, and says so to screen readers
@@ -102,6 +103,58 @@
     return { mode: 'words', word: '', tiles: [], paint: 'DL', words: [], bingo: false, score: '', note: '', passType: 'pass', player: null };
   }
 
+  // ---- the turn in progress is saved per game, so a refresh or closing the app doesn't lose it
+  function draftIsEmpty(d) {
+    return !d.word && !d.words.length && !d.score && !d.note && !d.bingo && d.mode === 'words' && d.passType === 'pass';
+  }
+
+  function persistDraft() {
+    const g = activeGame();
+    if (!g) return; // a paused game keeps its saved draft
+    const all = Store.loadDrafts();
+    if (draftIsEmpty(draft)) delete all[g.id];
+    else {
+      all[g.id] = {
+        turnNo: g.turns.length,
+        draft: {
+          mode: draft.mode, word: draft.word, paint: draft.paint, bingo: draft.bingo, score: draft.score, note: draft.note,
+          passType: draft.passType, player: draft.player,
+          tiles: draft.tiles.map((t) => ({ ch: t.ch, blank: !!t.blank, prem: t.prem || '' })),
+          words: draft.words.map((w) => ({ word: w.word, score: w.score, tiles: (w.tiles || []).map((t) => ({ ch: t.ch, blank: !!t.blank, prem: t.prem || '' })) })),
+        },
+      };
+    }
+    Store.saveDrafts(all);
+  }
+
+  let draftTimer = null;
+  function draftChanged() {
+    clearTimeout(draftTimer);
+    draftTimer = setTimeout(persistDraft, 250);
+  }
+
+  function forgetDraft(gameId) {
+    const all = Store.loadDrafts();
+    if (all[gameId]) { delete all[gameId]; Store.saveDrafts(all); }
+  }
+
+  /** The saved turn in progress for a game, if it still belongs to the current turn; otherwise a fresh one. */
+  function draftFor(g) {
+    const saved = g && Store.loadDrafts()[g.id];
+    if (!saved || saved.turnNo !== g.turns.length || !saved.draft) return newDraft();
+    const d = Object.assign(newDraft(), saved.draft);
+    const tile = (t) => ({ ch: S.normalizeWord(t && t.ch).slice(0, 1) || 'A', blank: !!(t && t.blank), prem: ['', 'DL', 'TL', 'DW', 'TW'].includes(t && t.prem) ? t.prem : '' });
+    d.word = String(d.word || '').slice(0, 15);
+    d.tiles = Array.isArray(d.tiles) ? d.tiles.slice(0, 15).map(tile) : [];
+    d.words = Array.isArray(d.words) ? d.words.slice(0, 20).map((w) => ({
+      word: S.normalizeWord(w && w.word), score: Number(w && w.score) || 0, tiles: Array.isArray(w && w.tiles) ? w.tiles.slice(0, 15).map(tile) : [],
+    })).filter((w) => w.word) : [];
+    if (!['words', 'score', 'pass'].includes(d.mode)) d.mode = 'words';
+    if (d.player != null && !(d.player >= 0 && d.player < g.players.length)) d.player = null;
+    if (settings.autoCheck) d.words.forEach((w) => { if (w.word.length >= 2) checkWordObj(w); });
+    return d;
+  }
+
   function save() {
     Store.saveGames(games);
     Store.saveActiveId(activeId);
@@ -168,7 +221,7 @@
   /** Ruling controls + official links for a disputed word. */
   function rulingControls(word, after) {
     const ruling = Store.getRuling(word);
-    const set = (v) => { Store.setRuling(word, v); (after || softRefresh)(); };
+    const set = (v) => { setRuling(word, v); (after || softRefresh)(); };
     if (typeof ruling === 'boolean') {
       return h('span', { class: 'ruling' }, h('strong', { class: ruling ? 'ok-text' : 'bad-text' }, ruling ? 'In your word list' : 'You marked it not valid'),
         ' ', h('button', { class: 'linkish', onclick: () => set(undefined) }, 'undo'));
@@ -223,36 +276,70 @@
     return tags.length ? h('span', { class: 'validity' }, tags) : null;
   }
 
-  /** Is this word accepted right now? true / false / null (undecided or unknown). */
+  /**
+   * Does this word count right now?
+   *   true = accepted · false = not accepted · null = disputed and undecided (counts, as when it was played)
+   *   'unknown' = can't tell yet (word lists not loaded / no list answered)
+   * Official rule: a word needs at least 2 letters, so single letters never count.
+   */
   function wordAccepted(word) {
+    if (S.normalizeWord(word).length < 2) return false;
     const results = D.localResults(word);
-    if (!results) return null;
-    return D.effectiveValidity(D.consensus(results, settings).verdict, Store.getRuling(word));
+    if (!results) return 'unknown';
+    const c = D.consensus(results, settings);
+    if (c.verdict === 'unknown') return 'unknown';
+    return D.effectiveValidity(c.verdict, Store.getRuling(word));
+  }
+
+  /** A play's turn record: 0 points (void) if any word doesn't count — official rule: one bad word voids the play. */
+  function playTurn(words, bingo) {
+    const turn = words.some((w) => wordAccepted(w.word) === false)
+      ? { type: 'void', words: words.map(slimWord), total: 0 }
+      : { type: 'play', words: words.map(slimWord), total: S.scoreTurn(words, bingo) };
+    if (bingo) turn.bingo = true;
+    return turn;
   }
 
   /**
-   * Official rule: if any word of a play is unacceptable, the whole play scores 0.
-   * Re-score every turn of a game in progress that contains the word. Returns the turns that changed.
+   * Re-score turns of a game in progress (all of them, or only those containing `word`).
+   * A turn is left alone while any of its words can't be checked yet. Returns the turns that changed.
    */
   function rescoreTurns(g, word) {
     const changed = [];
+    if (!g || g.status === 'finished') return changed; // finished games are frozen
     g.turns.forEach((t, i) => {
-      if ((t.type !== 'play' && t.type !== 'void') || !(t.words || []).some((w) => w.word === word)) return;
+      if (t.type !== 'play' && t.type !== 'void') return;
+      if (word && !(t.words || []).some((w) => w.word === word)) return;
+      const verdicts = t.words.map((w) => wordAccepted(w.word));
+      if (verdicts.includes('unknown')) return;
       const before = t.total;
-      if (t.words.some((w) => wordAccepted(w.word) === false)) { t.type = 'void'; t.total = 0; }
+      if (verdicts.includes(false)) { t.type = 'void'; t.total = 0; }
       else { t.type = 'play'; t.total = S.scoreTurn(t.words, t.bingo); }
-      if (t.total !== before) changed.push({ n: i + 1, before, after: t.total });
+      if (t.total !== before) changed.push({ g, n: i + 1, before, after: t.total });
     });
     return changed;
   }
 
-  function applyDecision(g, word, value) {
-    Store.setRuling(word, value);
-    if (g && g.status !== 'finished') {
-      const changed = rescoreTurns(g, word);
+  /** Re-score every game in progress (optionally only turns with `word`), save, and say what changed. */
+  function rescoreActiveGames(word) {
+    const changed = [];
+    games.filter((g) => g.status === 'active').forEach((g) => changed.push(...rescoreTurns(g, word)));
+    if (changed.length) {
       save();
-      if (changed.length) toast(changed.map((c) => 'Turn ' + c.n + ': ' + c.before + ' → ' + c.after + ' pts').join(' · '));
+      const many = new Set(changed.map((c) => c.g)).size > 1;
+      toast(changed.map((c) => (many ? c.g.players.map((p) => p.name).join('/') + ' ' : '') + 'turn ' + c.n + ': ' + c.before + ' → ' + c.after + ' pts').join(' · '));
     }
+    return changed;
+  }
+
+  /** The one way to record a decision about a word (word list / invalid / undo): keeps every game's scores in step. */
+  function setRuling(word, value) {
+    Store.setRuling(word, value);
+    return rescoreActiveGames(word);
+  }
+
+  function applyDecision(g, word, value) {
+    setRuling(word, value);
     render(); // scoreboard, totals and the turn table
   }
 
@@ -308,6 +395,8 @@
   });
 
   function render() {
+    draftChanged();
+    if (submitting) setTimeout(() => { if (submitting) setBusy(true); }, 0); // keep the page locked while checking
     liveRefreshers.clear();
     document.querySelectorAll('.tabs button').forEach((b) => {
       b.classList.toggle('active', b.dataset.view === view);
@@ -366,7 +455,7 @@
         h('h2', null, 'Games in progress'),
         inProgress.map((g) => h('div', { class: 'row between' },
           h('span', null, g.players.map((p) => p.name).join(' vs '), ' ', h('span', { class: 'muted small' }, fmtDate(g.createdAt))),
-          h('button', { class: 'btn', onclick: () => { activeId = g.id; draft = newDraft(); save(); render(); } }, 'Resume')))),
+          h('button', { class: 'btn', onclick: () => { activeId = g.id; draft = draftFor(g); save(); render(); } }, 'Resume')))),
     );
   }
 
@@ -390,7 +479,7 @@
       h('section', { class: 'card row wrap game-actions' },
         h('button', { class: 'btn', disabled: !g.turns.length, 'aria-label': 'Undo last turn', onclick: () => undoTurn(g) }, '↶ ', lbl('Undo last turn', 'Undo')),
         h('button', { class: 'btn', onclick: () => openEndGame(g) }, 'End game…'),
-        h('button', { class: 'btn', title: 'Keep the game in History and resume it later', onclick: () => { activeId = null; save(); render(); } }, lbl('Pause (keep in history)', 'Pause')),
+        h('button', { class: 'btn', title: 'Keep the game in History and resume it later', 'aria-label': 'Pause (keep in history)', onclick: () => { activeId = null; save(); render(); } }, lbl('Pause (keep in history)', 'Pause')),
         h('button', { class: 'btn danger', onclick: () => deleteGame(g.id) }, 'Delete game')),
     );
   }
@@ -405,10 +494,26 @@
     render();
   }
 
+  /** Undo "Finish game": back in progress, end-of-game adjustments removed, word tags editable again. */
+  function reopenGame(g) {
+    if (!confirm('Reopen this game? It goes back to in progress: the end-of-game tile adjustments are removed (enter them again when you finish), and disputed words can be decided again.')) return;
+    g.status = 'active';
+    g.finishedAt = null;
+    g.endAdjust = null;
+    g.turns.forEach((t) => (t.words || []).forEach((w) => { delete w.status; }));
+    activeId = g.id;
+    draft = draftFor(g);
+    historyDetailId = null;
+    save();
+    toast('Game reopened');
+    go('game');
+  }
+
   function deleteGame(id) {
     const g = games.find((x) => x.id === id);
     if (!g) return;
     if (!confirm('Delete this game (' + g.players.map((p) => p.name).join(' vs ') + ')? This cannot be undone.')) return;
+    forgetDraft(id);
     games = games.filter((x) => x.id !== id);
     if (activeId === id) activeId = null;
     historyDetailId = null;
@@ -471,7 +576,7 @@
     function paintPalette() {
       fill(paletteEl, ...PAINTS.map((p) => h('button', {
         class: 'paint' + (p.key && p.key !== 'BLANK' ? ' p-' + p.key : '') + (p.key === 'BLANK' ? ' blank' : '') + (draft.paint === p.key ? ' active' : ''),
-        'aria-pressed': draft.paint === p.key ? 'true' : 'false', 'aria-label': p.label, title: p.label,
+        'aria-pressed': draft.paint === p.key ? 'true' : 'false', title: p.label,
         onclick: () => { draft.paint = p.key; paintPalette(); },
       }, lbl(p.label, p.short))));
     }
@@ -679,6 +784,20 @@
   }
 
   let submitting = false;
+
+  /**
+   * While a turn is being checked, nothing else in the app may change it: lock every control in the page and
+   * the tabs (the invalid-word dialog lives outside them, so it still works). render() re-applies the lock.
+   */
+  function setBusy(on) {
+    document.querySelectorAll('#view button, #view input, #view select, #view textarea, .tabs button, #theme-toggle').forEach((el) => {
+      if (on && !el.disabled) { el.disabled = true; el.dataset.busy = '1'; }
+      else if (!on && el.dataset.busy) { el.disabled = false; delete el.dataset.busy; }
+    });
+    const view = document.getElementById('view');
+    if (view) view.setAttribute('aria-busy', on ? 'true' : 'false');
+  }
+
   async function submitTurn(g) {
     if (submitting) return;
     let turn;
@@ -690,35 +809,46 @@
         draft.tiles = [];
       }
       if (!draft.words.length) return toast('Add at least one word, or switch to "Enter score"');
+      // The turn is built from what was entered when Submit was pressed, never from later edits.
+      const d = draft;
+      const words = d.words.slice();
+      const bingo = d.bingo;
+      const player = d.player;
       submitting = true;
-      document.querySelectorAll('.submit-turn').forEach((b) => { b.disabled = true; b.textContent = 'Checking words…'; });
+      document.querySelectorAll('.submit-turn').forEach((b) => { b.textContent = 'Checking words…'; });
+      setBusy(true);
       let found;
       // Every way out of this block must restore the UI: never leave "Checking words…" stuck on screen.
       try {
-        found = await findInvalidWords(draft.words);
-        if (activeGame() !== g) { render(); return; } // game changed while checking
+        found = await findInvalidWords(words);
+        // the game or this turn was replaced while checking (e.g. another window played it): don't record anything
+        if (activeGame() !== g || draft !== d) {
+          setBusy(false);
+          render();
+          toast('The game changed while the words were being checked, so the turn was not submitted.', 'error');
+          return;
+        }
         if (found.problems.length) {
           const choice = await askInvalidWords(found.problems);
           if (choice === 'cancel') { render(); return; }
-          if (choice === 'add') found.problems.forEach((p) => { if (p.word.length >= 2) Store.setRuling(p.word, true); });
-          if (choice === 'zero') {
-            found.problems.forEach((p) => { if (p.c && p.c.verdict === 'disputed') Store.setRuling(p.word, false); });
-            turn = { type: 'void', words: draft.words.map(slimWord), total: 0 };
-            if (draft.bingo) turn.bingo = true;
-          }
+          if (choice === 'add') found.problems.forEach((p) => { if (p.word.length >= 2) setRuling(p.word, true); });
+          if (choice === 'zero') found.problems.forEach((p) => { if (p.c && p.c.verdict === 'disputed') setRuling(p.word, false); });
         }
       } catch (e) {
         console.error('Submitting the turn failed', e);
+        submitting = false;
+        setBusy(false);
         render();
         toast('Could not submit the turn: ' + (e && e.message ? e.message : e), 'error');
         return;
       } finally {
         submitting = false;
+        setBusy(false);
       }
-      if (!turn) {
-        turn = { type: 'play', words: draft.words.map(slimWord), total: S.scoreTurn(draft.words, draft.bingo) };
-        if (draft.bingo) turn.bingo = true;
-      }
+      // "Record as 0-point turn" -> every problem word now doesn't count; "Add" still voids the play if a single
+      // letter remains (single letters are never words)
+      turn = playTurn(words, bingo);
+      turn.player = player;
       if (found.unverified) note = ' (could not verify ' + found.unverified + ' word' + (found.unverified > 1 ? 's' : '') + ')';
     } else if (draft.mode === 'score') {
       const n = parseInt(draft.score, 10);
@@ -729,7 +859,7 @@
     } else {
       turn = { type: draft.passType === 'exchange' ? 'exchange' : 'pass', total: 0 };
     }
-    turn.player = draft.player;
+    if (turn.player == null) turn.player = draft.player;
     g.turns.push(turn);
     save();
     const mode = draft.mode;
@@ -759,6 +889,7 @@
       g.endAdjust = withAdj ? racks.map((r, i) => ({ rack: S.normalizeRack(r), adj: adj[i] })) : null;
       g.status = 'finished';
       g.finishedAt = Date.now();
+      forgetDraft(g.id);
       activeId = null;
       save();
       historyDetailId = g.id;
@@ -879,9 +1010,9 @@
           }))),
         c.verdict === 'disputed' ? h('div', { class: 'dispute-box' }, rulingControls(r.word, () => { showResult(r); paintRecent(); })) : null,
         c.verdict !== 'disputed' && typeof ruling === 'boolean' ? h('p', { class: 'small' }, ruling ? 'This word is in your word list. ' : 'You marked this word not valid. ',
-          h('button', { class: 'linkish', onclick: () => { Store.setRuling(r.word, undefined); showResult(r); paintRecent(); } }, ruling ? 'Remove from my word list' : 'Undo')) : null,
+          h('button', { class: 'linkish', onclick: () => { setRuling(r.word, undefined); showResult(r); paintRecent(); } }, ruling ? 'Remove from my word list' : 'Undo')) : null,
         c.verdict === 'invalid' && ruling === undefined ? h('div', { class: 'row' },
-          h('button', { class: 'btn', onclick: () => { Store.setRuling(r.word, true); showResult(r); paintRecent(); toast(r.word + ' added to your word list'); } }, 'Add to my word list')) : null,
+          h('button', { class: 'btn', onclick: () => { if (!setRuling(r.word, true).length) toast(r.word + ' added to your word list'); showResult(r); paintRecent(); } }, 'Add to my word list')) : null,
         h('p', { class: 'small muted' }, 'Counts as ' + (eff === true ? 'valid' : eff === false ? 'not valid' : 'undecided') + ' in your games. Checked ' + fmtDate(r.checkedAt) + '.'),
         h('div', { class: 'row' }, h('button', { class: 'btn', onclick: () => run(true) }, 'Re-check all sources')));
       Store.addRecentWord(r.word);
@@ -998,7 +1129,8 @@
         h('div', { class: 'row between wrap' },
           h('button', { class: 'btn', onclick: () => { historyDetailId = null; render(); } }, '← All games'),
           h('div', { class: 'row' },
-            g.status === 'active' && h('button', { class: 'btn primary', onclick: () => { activeId = g.id; draft = newDraft(); save(); historyDetailId = null; go('game'); } }, 'Resume'),
+            g.status === 'active' && h('button', { class: 'btn primary', onclick: () => { activeId = g.id; draft = draftFor(g); save(); historyDetailId = null; go('game'); } }, 'Resume'),
+            g.status === 'finished' && h('button', { class: 'btn', onclick: () => reopenGame(g) }, 'Reopen game'),
             h('button', { class: 'btn danger', onclick: () => deleteGame(g.id) }, 'Delete'))),
         h('h2', null, g.players.map((p) => p.name).join(' vs ')),
         h('p', { class: 'muted small' }, 'Started ' + fmtDate(g.createdAt),
@@ -1073,10 +1205,11 @@
       if (data && data.rulings && typeof data.rulings === 'object') {
         for (const [w, v] of Object.entries(data.rulings)) {
           const nw = S.normalizeWord(w);
-          if (nw.length >= 2 && typeof v === 'boolean' && Store.getRuling(nw) === undefined) Store.setRuling(nw, v);
+          if (nw.length >= 2 && typeof v === 'boolean' && Store.getRuling(nw) === undefined) Store.setRuling(nw, v); // rescored below
         }
       }
       save();
+      rescoreActiveGames();
       toast('Imported ' + added + ' game' + (added === 1 ? '' : 's'));
       render();
     }).catch((err) => toast('Import failed: ' + err.message, 'error'));
@@ -1090,7 +1223,7 @@
     function addWord() {
       const word = S.normalizeWord(input.value);
       if (word.length < 2) return toast('Enter a word of at least 2 letters');
-      Store.setRuling(word, true);
+      setRuling(word, true);
       input.value = '';
       paint();
       input.focus();
@@ -1099,7 +1232,7 @@
       const words = Object.entries(Store.allRulings()).filter(([, v]) => v === value).map(([w]) => w).sort();
       if (!words.length) return h('p', { class: 'muted small' }, empty);
       return h('div', { class: 'recent' }, words.map((w) => h('span', { class: 'chip ' + (value ? 'ok' : 'bad') }, w, ' ',
-        h('button', { class: 'chip-x', title: 'Remove ' + w, 'aria-label': 'Remove ' + w, onclick: () => { Store.setRuling(w, undefined); paint(); } }, '✕'))));
+        h('button', { class: 'chip-x', title: 'Remove ' + w, 'aria-label': 'Remove ' + w, onclick: () => { setRuling(w, undefined); paint(); } }, '✕'))));
     }
     function paint() {
       fill(card,
@@ -1112,6 +1245,72 @@
     }
     paint();
     return card;
+  }
+
+  // ---------------------------------------------------------------- installable app
+  let installPrompt = null; // Chromium's beforeinstallprompt event, kept until the user clicks Install
+  let storagePersisted = null; // true / false once the browser has answered
+
+  const isStandalone = () => (window.matchMedia && matchMedia('(display-mode: standalone)').matches) || navigator.standalone === true;
+  const isIOS = () => /iPhone|iPad|iPod/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+
+  function setupInstallable() {
+    // offline + installable: service worker (needs https or localhost)
+    const secure = location.protocol === 'https:' || location.hostname === 'localhost' || location.hostname === '127.0.0.1';
+    if ('serviceWorker' in navigator && secure) {
+      navigator.serviceWorker.register('sw.js').catch((e) => console.warn('Offline support unavailable:', e.message));
+    }
+    // ask the browser to keep this app's data even when space runs low
+    if (navigator.storage && navigator.storage.persisted) {
+      navigator.storage.persisted()
+        .then((p) => (p || !navigator.storage.persist ? p : navigator.storage.persist()))
+        .then((p) => { storagePersisted = !!p; if (view === 'settings') render(); })
+        .catch(() => {});
+    }
+    window.addEventListener('beforeinstallprompt', (e) => {
+      e.preventDefault(); // show our own Install button instead of the mini-infobar
+      installPrompt = e;
+      if (view === 'settings') render();
+    });
+    window.addEventListener('appinstalled', () => {
+      installPrompt = null;
+      toast('Installed — you can open Score Keeper from your home screen or app list');
+      if (view === 'settings') render();
+    });
+  }
+
+  function installCard() {
+    const step = (text) => h('li', null, text);
+    let body;
+    if (isStandalone()) {
+      body = h('p', { class: 'ok-text' }, '✔ Running as an installed app.');
+    } else if (installPrompt) {
+      body = [
+        h('p', { class: 'small muted' }, 'Install Score Keeper to open it like an app, full screen and offline.'),
+        h('button', { class: 'btn primary', onclick: async () => {
+          const e = installPrompt;
+          installPrompt = null;
+          e.prompt();
+          try { await e.userChoice; } catch (err) { /* ignore */ }
+          render();
+        } }, 'Install app'),
+      ];
+    } else if (isIOS()) {
+      body = [
+        h('p', { class: 'small muted' }, 'On iPhone and iPad, install it from Safari:'),
+        h('ol', { class: 'rules small' }, step('Tap the Share button (square with an arrow).'), step('Choose "Add to Home Screen", then "Add".')),
+        h('p', { class: 'small' }, h('strong', null, 'Important: '), 'the installed app keeps its own data, separate from Safari. Before installing, use ',
+          h('strong', null, 'History → Export'), ' here, then ', h('strong', null, 'Import'), ' the file in the installed app. Installed apps are also exempt from Safari deleting website data after 7 days without a visit.'),
+      ];
+    } else {
+      body = h('p', { class: 'small muted' }, 'Use your browser\'s menu: "Install app" (Chrome, Edge) or "Add to Home screen" (Android). Once installed it opens full screen and works offline.');
+    }
+    return h('section', { class: 'card' },
+      h('h2', null, 'Install app'),
+      body,
+      storagePersisted === null ? null : h('p', { class: 'small muted' }, storagePersisted
+        ? 'Storage: protected — the browser won\'t clear your games to free up space.'
+        : 'Storage: not protected — the browser may clear data when space runs low. Export a backup now and then.'));
   }
 
   // ---------------------------------------------------------------- theme
@@ -1179,6 +1378,7 @@
                 if (!set.size) { e.target.checked = true; return toast('At least one source must count'); }
                 settings.verdictSources = set.size === D.ALL_IDS.length ? null : D.ALL_IDS.filter((id) => set.has(id));
                 Store.saveSettings(settings);
+                rescoreActiveGames();
               } })),
             h('td', null, extLink(s.home, s.name)),
             h('td', { class: 'num small' }, s.kind === 'list' ? (meta.counts && meta.counts[s.id] ? meta.counts[s.id].toLocaleString()
@@ -1232,6 +1432,7 @@
         */
         h('label', { class: 'check' }, h('input', { type: 'checkbox', checked: settings.autoCheck, onchange: (e) => { settings.autoCheck = e.target.checked; Store.saveSettings(settings); } }),
           ' Check words as soon as they are added (words are always checked before a turn is submitted)')),
+      installCard(),
       appearanceCard(),
       myWordsCard(),
       h('section', { class: 'card' },
@@ -1240,7 +1441,7 @@
           ', recent lookups ' + kb(usage.recent) + ', ' + Store.countRulings() + ' word ruling(s). Use Export in History to back up or move to another device.'),
         h('div', { class: 'row wrap' },
           h('button', { class: 'btn', onclick: () => { Store.clearRecentWords(); toast('Recent lookups cleared'); render(); } }, 'Clear recent lookups'),
-          h('button', { class: 'btn', onclick: () => { if (confirm('Forget all your word rulings?')) { Store.clearRulings(); toast('Rulings cleared'); render(); } } }, 'Clear word rulings'),
+          h('button', { class: 'btn', onclick: () => { if (confirm('Forget all your word rulings?')) { Store.clearRulings(); if (!rescoreActiveGames().length) toast('Rulings cleared'); render(); } } }, 'Clear word rulings'),
           h('button', { class: 'btn danger', onclick: () => {
             if (!confirm('Delete ALL games and history from this browser? Export first if you want a backup.')) return;
             games = []; activeId = null; save(); toast('All games deleted'); render();
@@ -1296,6 +1497,36 @@
   // ---------------------------------------------------------------- boot
   if (document.documentElement.classList.contains('framed')) return; // see frame-guard.js: never run inside a frame
   paintThemeToggle();
+  setupInstallable();
+  draft = draftFor(activeGame());
+
+  // Another tab, or the installed app next to a browser tab, changed the saved data: reload it instead of
+  // overwriting it on our next save (localStorage "storage" events only fire in the *other* windows).
+  window.addEventListener('storage', (e) => {
+    const K = Store.KEYS;
+    if (e.key === null || e.key === K.games || e.key === K.active) {
+      const prevGame = activeGame();
+      const prevTurns = prevGame ? prevGame.turns.length : -1;
+      games = Store.loadGames();
+      activeId = Store.loadActiveId();
+      const g = activeGame();
+      // keep what is being typed unless the turn it belongs to was played elsewhere
+      if (!g || !prevGame || g.id !== prevGame.id || g.turns.length !== prevTurns) draft = draftFor(g);
+      render();
+      toast('Updated from another window');
+    } else if (e.key === K.settings) {
+      const theme = settings.theme;
+      settings = Store.loadSettings();
+      if (settings.theme !== theme && window.Theme) window.Theme.apply(settings.theme);
+      render();
+    } else if (e.key === K.rulings) {
+      render();
+    }
+  });
+  for (const type of ['input', 'change', 'click']) document.addEventListener(type, draftChanged, true);
+  const flushDraft = () => { clearTimeout(draftTimer); persistDraft(); };
+  window.addEventListener('pagehide', flushDraft);
+  document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') flushDraft(); });
   if (window.matchMedia) {
     // theme.js re-applies "System" when the device switches; keep the toggle label and Settings in step
     const mq = window.matchMedia('(prefers-color-scheme: dark)');

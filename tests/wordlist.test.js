@@ -3,8 +3,9 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const WL = require('../js/wordlist.js');
 
-test('parseList uppercases, trims CRLF, dedupes, drops junk and sorts', () => {
+test('parseList uppercases, trims CRLF, dedupes, drops junk, sorts and respects maxLen', () => {
   assert.deepEqual(WL.parseList('zoo\r\nAA\r\naah\n\nAA\nx\nab1\n'), ['AA', 'AAH', 'ZOO']);
+  assert.deepEqual(WL.parseList('AB\nABCDEFGHIJKLMNOP\nABCDEFGHIJKLMNO', 15), ['AB', 'ABCDEFGHIJKLMNO']);
 });
 
 test('encode/decode round-trip', () => {
@@ -12,12 +13,9 @@ test('encode/decode round-trip', () => {
   const packed = WL.encode(words);
   assert.ok(packed.length < words.join('').length);
   assert.deepEqual(WL.decode(packed), words);
-});
-
-test('round-trip handles 15-letter words sharing 14 letters', () => {
-  const words = ['ABCDEFGHIJKLMNO', 'ABCDEFGHIJKLMNP', 'ABCDEFGHIJKLMNPQ'.slice(0, 15)];
-  const sorted = WL.parseList(words.join('\n'));
-  assert.deepEqual(WL.decode(WL.encode(sorted)), sorted);
+  // 15-letter words sharing 14 letters (the longest possible shared prefix)
+  const long = WL.parseList(['ABCDEFGHIJKLMNO', 'ABCDEFGHIJKLMNP'].join('\n'));
+  assert.deepEqual(WL.decode(WL.encode(long)), long);
 });
 
 test('merge/pack/unpack keeps per-list membership', () => {
@@ -34,10 +32,6 @@ test('merge/pack/unpack keeps per-list membership', () => {
   assert.equal(idx.maskOf('ZZZ'), 0b1000);
   assert.equal(idx.maskOf('NOPE'), 0);
   assert.equal(idx.maskOf('A'), 0);
-});
-
-test('parseList respects maxLen', () => {
-  assert.deepEqual(WL.parseList('AB\nABCDEFGHIJKLMNOP\nABCDEFGHIJKLMNO', 15), ['AB', 'ABCDEFGHIJKLMNO']);
 });
 
 test('unpack rejects corrupted storage', () => {

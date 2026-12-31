@@ -10,10 +10,16 @@
   <meta name="description" content="Score keeper and word checker for Scrabble players. Runs entirely in your browser.">
   <meta name="theme-color" content="#1f5f4a">
   <title>Scrabble Score Keeper</title>
-  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='5' fill='%23f1d9a7'/%3E%3Ctext x='15' y='24' font-size='20' font-family='Arial' font-weight='bold' text-anchor='middle' fill='%23333'%3ES%3C/text%3E%3C/svg%3E">
-  <script src="js/frame-guard.js?v=0.5"></script>
-  <script src="js/theme.js?v=0.5"></script>
-  <link rel="stylesheet" href="css/styles.css?v=0.5">
+  <!-- installable app: manifest + icons (sw.js makes it work offline) -->
+  <link rel="manifest" href="manifest.webmanifest?v=0.3">
+  <link rel="icon" type="image/png" sizes="32x32" href="icons/favicon-32.png?v=0.3">
+  <link rel="apple-touch-icon" href="icons/apple-touch-icon.png?v=0.3">
+  <meta name="apple-mobile-web-app-title" content="Score Keeper">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <script src="js/frame-guard.js?v=0.3"></script>
+  <script src="js/theme.js?v=0.3"></script>
+  <link rel="stylesheet" href="css/styles.css?v=0.3">
 </head>
 <body>
   <header class="app-header">
@@ -23,7 +29,7 @@
     </div>
     <nav class="tabs" aria-label="Main">
       <button data-view="game">Game</button>
-      <button data-view="check" aria-label="Check word"><span class="lbl-long">Check word</span><span class="lbl-short" aria-hidden="true">Check</span></button>
+      <button data-view="check" aria-label="Check word"><span class="lbl-long">Check word</span><span class="lbl-short">Check</span></button>
       <button data-view="history">History</button>
       <button data-view="rules">Rules</button>
       <button data-view="settings">Settings</button>
@@ -32,11 +38,11 @@
   <main id="view"></main>
   <div id="toast" class="toast" role="status" aria-live="polite"></div>
   <noscript><p class="card">This app needs JavaScript enabled.</p></noscript>
-  <script src="js/scoring.js?v=0.5"></script>
-  <script src="js/gamecodec.js?v=0.5"></script>
-  <script src="js/storage.js?v=0.5"></script>
-  <script src="js/wordlist.js?v=0.5"></script>
-  <script src="js/dictionary.js?v=0.5"></script>
-  <script src="js/app.js?v=0.5"></script>
+  <script src="js/scoring.js?v=0.3"></script>
+  <script src="js/gamecodec.js?v=0.3"></script>
+  <script src="js/storage.js?v=0.3"></script>
+  <script src="js/wordlist.js?v=0.3"></script>
+  <script src="js/dictionary.js?v=0.3"></script>
+  <script src="js/app.js?v=0.3"></script>
 </body>
 </html>
